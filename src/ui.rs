@@ -12,14 +12,14 @@ use ratatui::{
 };
 
 use crate::{
-    app::App,
+    app::{App, PICK_ROWS},
     bigtext,
     editor::Bind,
     game::{self, Feedback, MAX_LIVES},
     juice::{
         self, BG, BORDER, CYAN, DIM, GREEN, MAGENTA, PANEL, RED, Rgb, TEXT, TRACK, WHITE, YELLOW,
     },
-    levels::{Challenge, LEVELS, Step},
+    levels::{self, Challenge, LEVELS, Step},
 };
 
 pub const MIN_W: u16 = 70;
@@ -222,6 +222,16 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
     });
     let blink = (t * 1.8).fract() < 0.65;
     let record = app.game.record;
+    // as duas opções com a mesma largura, pra ficarem alinhadas no centro
+    let item = |i: usize, name: &'static str, desc: String| -> Line<'static> {
+        let on = app.menu == i;
+        Line::from(vec![
+            bold(if on && blink { "▶ " } else { "  " }, YELLOW),
+            bold(format!("{name:<8}"), if on { YELLOW } else { TEXT }),
+            span(format!("{desc:<42}"), if on { TEXT } else { DIM }),
+        ])
+        .centered()
+    };
     let lines = vec![
         Line::from(span(
             "digita os comandos, edita com os atalhos do bash, segura o combo",
@@ -229,16 +239,23 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         ))
         .centered(),
         Line::raw(""),
-        Line::from(span(
+        item(
+            0,
+            "JOGAR",
             format!(
-                "{} níveis · {} comandos · {} vidas",
+                "{} níveis · {} desafios · {} vidas",
                 LEVELS.len(),
                 game::run_length(),
                 MAX_LIVES
             ),
-            DIM,
-        ))
-        .centered(),
+        ),
+        item(
+            1,
+            "TREINO",
+            "escolhe os golpes · sem vida, sem relógio".into(),
+        ),
+        Line::raw(""),
+        speed_line(app, "velocidade  ").centered(),
         Line::from(if record > 0 {
             vec![span("recorde ", DIM), bold(thousands(record), YELLOW)]
         } else {
@@ -246,15 +263,7 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         })
         .centered(),
         Line::raw(""),
-        speed_line(app, "velocidade  ").centered(),
-        Line::raw(""),
-        Line::from(if blink {
-            bold("[ Enter ] começar", YELLOW)
-        } else {
-            span("", DIM)
-        })
-        .centered(),
-        Line::from(span("Esc sai", DIM)).centered(),
+        Line::from(span("↑↓ escolhe · Enter vai · Esc sai", DIM)).centered(),
     ];
     let rect = Rect {
         x: area.x,
@@ -338,53 +347,97 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         .map(|i| if i < g.lives { "♥ " } else { "♡ " })
         .collect();
     let pad = |s: String, w: usize| format!("{s:<w$}");
-    let stats = vec![
-        Line::from(vec![
-            span("PONTOS   ", DIM),
-            bold(thousands(app.shown_score.round() as u64), TEXT),
-        ]),
-        Line::from(vec![
-            span("NÍVEL    ", DIM),
-            span(format!("{}/{}  ", current.level + 1, LEVELS.len()), TEXT),
-            bold(level.name, CYAN),
-        ]),
-        Line::from(vec![
-            span("VIDAS    ", DIM),
-            bold(pad(hearts, 9), RED),
-            span("MULT ", DIM),
-            bold(format!("x{}", g.multiplier()), digits),
-        ]),
-        Line::from(vec![
-            span("WPM      ", DIM),
-            span(pad(g.wpm().to_string(), 9), TEXT),
-            span("PREC ", DIM),
-            span(format!("{}%", g.accuracy()), TEXT),
-        ]),
-        Line::from(vec![
-            span("RECORDE  ", DIM),
-            span(pad(thousands(g.record.max(g.score)), 9), TEXT),
-            span("VEL  ", DIM),
-            span(g.speed_name(), TEXT),
-        ]),
-    ];
+    let stats = if g.practicing() {
+        vec![
+            Line::from(vec![
+                span("PONTOS   ", DIM),
+                bold(thousands(app.shown_score.round() as u64), TEXT),
+            ]),
+            Line::from(vec![
+                span("MODO     ", DIM),
+                bold("treino", CYAN),
+                span(format!("  {} golpes", g.practice.len()), DIM),
+            ]),
+            Line::from(vec![
+                span("VIDAS    ", DIM),
+                bold(pad("∞".into(), 9), RED),
+                span("MULT ", DIM),
+                bold(format!("x{}", g.multiplier()), digits),
+            ]),
+            Line::from(vec![
+                span("WPM      ", DIM),
+                span(pad(g.wpm().to_string(), 9), TEXT),
+                span("PREC ", DIM),
+                span(format!("{}%", g.accuracy()), TEXT),
+            ]),
+            Line::from(vec![
+                span("ACERTOS  ", DIM),
+                span(pad(g.hits.to_string(), 9), TEXT),
+                span("ERRO ", DIM),
+                span(format!("{}  ", g.misses), TEXT),
+                span("PULO ", DIM),
+                span(g.skips.to_string(), TEXT),
+            ]),
+        ]
+    } else {
+        vec![
+            Line::from(vec![
+                span("PONTOS   ", DIM),
+                bold(thousands(app.shown_score.round() as u64), TEXT),
+            ]),
+            Line::from(vec![
+                span("NÍVEL    ", DIM),
+                span(format!("{}/{}  ", current.level + 1, LEVELS.len()), TEXT),
+                bold(level.name, CYAN),
+            ]),
+            Line::from(vec![
+                span("VIDAS    ", DIM),
+                bold(pad(hearts, 9), RED),
+                span("MULT ", DIM),
+                bold(format!("x{}", g.multiplier()), digits),
+            ]),
+            Line::from(vec![
+                span("WPM      ", DIM),
+                span(pad(g.wpm().to_string(), 9), TEXT),
+                span("PREC ", DIM),
+                span(format!("{}%", g.accuracy()), TEXT),
+            ]),
+            Line::from(vec![
+                span("RECORDE  ", DIM),
+                span(pad(thousands(g.record.max(g.score)), 9), TEXT),
+                span("VEL  ", DIM),
+                span(g.speed_name(), TEXT),
+            ]),
+        ]
+    };
     frame.render_widget(Paragraph::new(stats), l.stats);
 
     // alvo, colado embaixo do shell: o texto vem logo na primeira linha
     let number = (g.index + 1).min(g.run.len());
+    // no treino a fila não tem fim: só conta
+    let count = if g.practicing() {
+        format!("#{number}")
+    } else {
+        format!("{number}/{}", g.run.len())
+    };
     let kind = if g.banner > 0.0 {
-        Line::from(span(format!(" comando {number}/{} ", g.run.len()), DIM))
+        Line::from(span(
+            if g.practicing() {
+                format!(" treino {count} ")
+            } else {
+                format!(" {count} ")
+            },
+            DIM,
+        ))
     } else if edit {
         Line::from(vec![
             bold(" ✎ EDITA ", YELLOW),
-            span(
-                format!("deixa a linha assim · {number}/{} ", g.run.len()),
-                DIM,
-            ),
+            span(format!("deixa a linha assim · {count} "), DIM),
         ])
     } else {
         Line::from(vec![
             bold(" ▸ DIGITA ", CYAN),
-            span(format!("{number}/{} ", g.run.len()), DIM),
+            span(format!("{count} "), DIM),
         ])
     };
     frame.render_widget(
@@ -400,8 +453,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         match &app.outgoing {
             // o que acabou de sair fica um instante na tela enquanto se desfaz
             Some(out) => {
-                let c = if out.hit { GREEN } else { RED };
-                lines.push(Line::from(bold(out.ch.target, c)));
+                lines.push(Line::from(bold(out.ch.target, out.color)));
             }
             None => {
                 lines.push(target_line(&current, g.line.chars(), edit));
@@ -433,6 +485,15 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     // tempo
     if g.banner > 0.0 || g.paused {
         timer_bar(frame.buffer_mut(), l.timer, 1.0, DIM);
+    } else if g.practicing() {
+        // treino: cronômetro em vez de relógio correndo contra
+        timer_bar(frame.buffer_mut(), l.timer, 1.0, TRACK);
+        let label = Line::from(vec![
+            bold(format!(" ⏱ {:.1}s ", g.elapsed), CYAN),
+            span("sem relógio · Tab pula ", DIM),
+        ])
+        .centered();
+        frame.render_widget(Paragraph::new(label), l.timer);
     } else if !g.timed() {
         timer_bar(frame.buffer_mut(), l.timer, 1.0, TRACK);
         let label = Line::from(span(" ∞ sem tempo ", DIM)).centered();
@@ -449,6 +510,9 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
 
     // o que aconteceu: vai na borda de baixo do shell, perto do olho
     let feedback = match &g.feedback {
+        Feedback::None if g.practicing() => {
+            Line::from(span("treino: erra à vontade · Tab pula o desafio", DIM))
+        }
         Feedback::None => Line::from(span(
             "digita e dá Enter · os atalhos do bash valem combo",
             DIM,
@@ -469,8 +533,15 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             if let Some(n) = milestone {
                 spans.push(bold(format!("  COMBO x{n}!"), MAGENTA));
             }
+            if g.practicing() {
+                spans.push(span(format!("  em {:.1}s", g.last_secs), DIM));
+            }
             Line::from(spans)
         }
+        Feedback::Miss { .. } if g.practicing() => Line::from(vec![
+            bold("✗ não é isso", RED),
+            span("  a linha voltou: tenta de novo", DIM),
+        ]),
         Feedback::Miss { target, timeout } => Line::from(vec![
             bold(
                 if *timeout {
@@ -480,6 +551,11 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
                 },
                 RED,
             ),
+            span("  era: ", DIM),
+            bold(*target, YELLOW),
+        ]),
+        Feedback::Skipped { target } => Line::from(vec![
+            bold("↷ pulou", TEXT),
             span("  era: ", DIM),
             bold(*target, YELLOW),
         ]),
@@ -496,7 +572,11 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     frame.render_widget(input, l.input);
     draw_line(frame.buffer_mut(), inner, app, border);
 
-    let help = "Enter roda · Esc pausa · Ctrl+C sai";
+    let help = if g.practicing() {
+        "Enter roda · Tab pula · Esc pausa · Ctrl+C sai"
+    } else {
+        "Enter roda · Esc pausa · Ctrl+C sai"
+    };
     frame.render_widget(
         Paragraph::new(Line::from(span(help, DIM)).centered()),
         l.footer,
@@ -512,11 +592,27 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             .style(Style::new().bg(PANEL.color()));
         let inner = block.inner(r);
         frame.render_widget(block, r);
-        let mut lines = vec![
-            Line::from(bold(format!("NÍVEL {}", current.level + 1), MAGENTA)).centered(),
-            Line::from(bold(level.name, CYAN)).centered(),
-            Line::from(span(level.tagline, DIM)).centered(),
-        ];
+        let mut lines = if g.practicing() {
+            vec![
+                Line::from(bold("TREINO", MAGENTA)).centered(),
+                Line::from(bold(
+                    format!(
+                        "{} golpes · {} desafios",
+                        g.practice.len(),
+                        levels::practice_size(&g.practice)
+                    ),
+                    CYAN,
+                ))
+                .centered(),
+                Line::from(span("sem vida, sem relógio · Tab pula", DIM)).centered(),
+            ]
+        } else {
+            vec![
+                Line::from(bold(format!("NÍVEL {}", current.level + 1), MAGENTA)).centered(),
+                Line::from(bold(level.name, CYAN)).centered(),
+                Line::from(span(level.tagline, DIM)).centered(),
+            ]
+        };
         if g.banner_life {
             lines.push(Line::from(bold("+1 vida ♥", RED)).centered());
         }
@@ -532,14 +628,23 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             .style(Style::new().bg(PANEL.color()));
         let inner = block.inner(r);
         frame.render_widget(block, r);
-        let lines = vec![
-            Line::from(bold("PAUSA", CYAN)).centered(),
-            Line::raw(""),
-            speed_line(app, "").centered(),
-            Line::raw(""),
-            Line::from(span("Enter ou Esc volta", TEXT)).centered(),
-            Line::from(span("q sai pro menu", DIM)).centered(),
-        ];
+        let lines = if g.practicing() {
+            vec![
+                Line::from(bold("PAUSA", CYAN)).centered(),
+                Line::raw(""),
+                Line::from(span("Enter ou Esc volta", TEXT)).centered(),
+                Line::from(span("q termina o treino", DIM)).centered(),
+            ]
+        } else {
+            vec![
+                Line::from(bold("PAUSA", CYAN)).centered(),
+                Line::raw(""),
+                speed_line(app, "").centered(),
+                Line::raw(""),
+                Line::from(span("Enter ou Esc volta", TEXT)).centered(),
+                Line::from(span("q sai pro menu", DIM)).centered(),
+            ]
+        };
         frame.render_widget(Paragraph::new(lines), inner);
     }
 }
@@ -629,6 +734,173 @@ fn moves_panel(frame: &mut Frame, l: &PlayLayout, app: &App, current: &Challenge
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Palavra grande centrada no alto, com gradiente que anda.
+fn big_word(frame: &mut Frame, area: Rect, y: u16, word: &str, t: f32) {
+    let scale = if bigtext::width(word, 2) + 6 <= area.width {
+        2
+    } else {
+        1
+    };
+    let x = area.x + area.width.saturating_sub(bigtext::width(word, scale)) / 2;
+    bigtext::draw(frame.buffer_mut(), area, x, y, word, scale, |col| {
+        let k = (col as f32 * 0.07 - t * 1.6).sin() * 0.5 + 0.5;
+        GREEN.lerp(CYAN, k).color()
+    });
+}
+
+/// Escolha dos golpes do treino: grade de 2 colunas com quantos desafios
+/// cada golpe tem.
+pub fn practice_setup(frame: &mut Frame, area: Rect, app: &App) {
+    const COL_W: u16 = 30;
+    const GAP: u16 = 3;
+    let g = &app.game;
+    let t = app.time;
+    let total_h = bigtext::HEIGHT + 1 + PICK_ROWS as u16 + 2 + 4;
+    let y = area.y + area.height.saturating_sub(total_h) / 2;
+    big_word(frame, area, y, "TREINO", t);
+
+    let grid = centered(
+        Rect {
+            y: y + bigtext::HEIGHT + 1,
+            height: PICK_ROWS as u16 + 2,
+            ..area
+        },
+        COL_W * 2 + GAP + 2,
+        PICK_ROWS as u16 + 2,
+    );
+    frame.render_widget(panel(" golpes do treino ", BORDER), grid);
+    let inner = panel_inner(grid);
+    let buf = frame.buffer_mut();
+    for (i, &b) in Bind::ALL.iter().enumerate() {
+        let (row, col) = ((i % PICK_ROWS) as u16, (i / PICK_ROWS) as u16);
+        let on = g.practice.contains(&b);
+        let here = app.pick == i;
+        let flash = (1.0 - (t - app.bind_flash[b.index()]) / 0.5).clamp(0.0, 1.0);
+        let (label_c, desc_c) = if on {
+            (GREEN, TEXT)
+        } else {
+            (TEXT.lerp(DIM, 0.5), DIM)
+        };
+        let line = Line::from(vec![
+            bold(if on { "[x] " } else { "[ ] " }, label_c.lerp(WHITE, flash)),
+            bold(format!("{:<7} ", b.label()), label_c.lerp(WHITE, flash)),
+            span(format!("{:<15}", b.desc()), desc_c),
+            span(format!("{:>3}", levels::edits_with(b)), DIM),
+        ]);
+        let cell =
+            Rect::new(inner.x + col * (COL_W + GAP), inner.y + row, COL_W, 1).intersection(inner);
+        if here {
+            buf.set_style(cell, Style::new().bg(BORDER.color()));
+        }
+        buf.set_line(cell.x, cell.y, &line, cell.width);
+    }
+
+    let n = levels::practice_size(&g.practice);
+    let empty_flash = (1.0 - (t - app.empty_flash) / 0.8).clamp(0.0, 1.0);
+    let status = if g.practice.is_empty() {
+        Line::from(bold(
+            "marca pelo menos um golpe",
+            YELLOW.lerp(RED, empty_flash),
+        ))
+    } else {
+        Line::from(vec![
+            bold(g.practice.len().to_string(), GREEN),
+            span(" golpes marcados · ", DIM),
+            bold(n.to_string(), GREEN),
+            span(" desafios", DIM),
+        ])
+    };
+    let lines = vec![
+        status.centered(),
+        Line::from(span(
+            "↑↓←→ anda · Espaço marca · ou aperta o golpe (Ctrl+T, Alt+D...)",
+            DIM,
+        ))
+        .centered(),
+        Line::from(span(
+            "a todos · n nenhum · p padrão · Enter treina · Esc volta",
+            DIM,
+        ))
+        .centered(),
+    ];
+    let rect = Rect {
+        y: grid.bottom() + 1,
+        height: 3,
+        ..area
+    }
+    .intersection(area);
+    frame.render_widget(Paragraph::new(lines), rect);
+}
+
+/// Fim do treino: o que acertou, quanto levou e os golpes mais usados.
+pub fn summary(frame: &mut Frame, area: Rect, app: &App) {
+    let g = &app.game;
+    let t = app.time;
+    let y = area.y + (area.height / 2).saturating_sub(7);
+    big_word(frame, area, y, "TREINO", t);
+    let blink = (t * 1.8).fract() < 0.65;
+    let avg = if g.hits > 0 {
+        format!("{:.1}s", g.hit_secs / g.hits as f32)
+    } else {
+        "-".into()
+    };
+    let mut top: Vec<Bind> = Bind::ALL
+        .into_iter()
+        .filter(|b| g.bind_uses[b.index()] > 0)
+        .collect();
+    top.sort_by_key(|b| std::cmp::Reverse(g.bind_uses[b.index()]));
+    let mut used = vec![span("mais usados  ", DIM)];
+    for (i, b) in top.iter().take(4).enumerate() {
+        if i > 0 {
+            used.push(span(" · ", DIM));
+        }
+        used.push(bold(b.label(), CYAN));
+        used.push(span(format!(" {}", g.bind_uses[b.index()]), TEXT));
+    }
+    if top.is_empty() {
+        used.push(span("nenhum golpe", DIM));
+    }
+    let lines = vec![
+        Line::from(vec![
+            span("acertos ", DIM),
+            bold(g.hits.to_string(), GREEN),
+            span("   erros ", DIM),
+            bold(g.misses.to_string(), TEXT),
+            span("   pulos ", DIM),
+            bold(g.skips.to_string(), TEXT),
+        ])
+        .centered(),
+        Line::from(vec![
+            span("média ", DIM),
+            bold(avg, TEXT),
+            span(" por desafio   combo máximo ", DIM),
+            bold(g.best_combo.to_string(), TEXT),
+            span("   wpm ", DIM),
+            bold(g.wpm().to_string(), TEXT),
+            span("   precisão ", DIM),
+            bold(format!("{}%", g.accuracy()), TEXT),
+        ])
+        .centered(),
+        Line::from(used).centered(),
+        Line::raw(""),
+        Line::from(if blink {
+            bold("[ Enter ] treinar de novo", YELLOW)
+        } else {
+            span("", BG)
+        })
+        .centered(),
+        Line::from(span("Tab muda os golpes · Esc menu", DIM)).centered(),
+    ];
+    let rect = Rect {
+        x: area.x,
+        y: y + bigtext::HEIGHT + 2,
+        width: area.width,
+        height: 6,
+    }
+    .intersection(area);
+    frame.render_widget(Paragraph::new(lines), rect);
 }
 
 pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {

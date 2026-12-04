@@ -81,13 +81,15 @@ Refeito como jogo de digitação (04/12/2026):
 
 - [x] linha com os atalhos do readline (`src/editor.rs`), igual ao bash, com kill ring
 - [x] desafio de digitar e desafio de editar (linha pronta + receita de golpes)
-- [x] 8 níveis, 70 comandos sorteados por partida, edições a partir do nível 3
+- [x] 8 níveis, 75 desafios sorteados por partida, edições a partir do nível 3, sem repetir alvo na partida
 - [x] golpe da receita = +1 combo; consertar erro com Ctrl+W/Alt+Backspace/Ctrl+U = +1 combo
 - [x] pontos por dificuldade, crítico, limpo, multiplicador
 - [x] painel de golpes que acende quando usa, letras apagadas voando, textos que pulam
 - [x] WPM, precisão, pausa, recorde salvo em disco
 - [x] velocidade escolhível (sem tempo, tartaruga, lento, normal, rápido, insano) no título e na pausa, salva em disco; mais rápido vale mais ponto
 - [x] shell no topo da tela e o alvo colado embaixo dele (04/12/2026): digitar olhando pra baixo era estranho. O retorno (+pontos, errou) fica na borda de baixo do shell, os textos que pulam aparecem na própria linha e as faíscas nunca caem na linha do shell nem na do alvo
+- [x] modo treino (04/12/2026): ele mandou um print do painel de golpes riscando os que já sabe (Ctrl+A, Ctrl+E, Alt+B, Alt+F, Ctrl+U, Ctrl+W) e pediu "um pratique mode sem penalidade" com BASTANTE comando usando os outros. Treino = só edições com os golpes escolhidos, sem vida, sem relógio (cronômetro), Enter errado volta a linha pro começo pra tentar de novo, Tab pula, fila sem fim, resumo no fim. Vem marcado com os 12 golpes que ele não riscou
+- [x] 119 treinos de golpe (`DRILLS` em `src/levels.rs`) com dificuldade 1 a 3: cada golpe não riscado tem de 10 a 17 desafios. Também caem na partida valendo, conforme o `drill_tiers` de cada nível
 
 Do esqueleto ficaram: combo com cor, tremida no erro, partículas em braille, hit-stop
 no crítico, banner de nível, título com brasas e vitória com fogos.

@@ -4,6 +4,26 @@ Jogo arcade de digitação de comandos no terminal. O comando aparece, você dig
 igualzinho e dá Enter. Os atalhos do bash (Ctrl+A, Ctrl+U, Alt+B...) são **golpes**:
 usar o golpe certo na hora certa soma combo. Começa no `cd -` e termina no `awk`.
 
+## Modos
+
+- **Jogar:** a partida valendo, com níveis, vidas, relógio e recorde.
+- **Treino:** você escolhe os golpes e só vêm edições que usam eles. Não tem vida nem
+  relógio (só um cronômetro pra você ver quanto levou). Enter errado não custa nada: a
+  linha volta como começou e você tenta de novo. **Tab** pula o desafio. A fila não acaba:
+  pra sair, Esc e `q`, que mostra o resumo (acertos, erros, pulos, tempo médio, golpes
+  mais usados). O treino não mexe no recorde.
+
+No título, ↑↓ escolhe o modo (ou `t` vai direto pro treino).
+
+### Escolher os golpes do treino
+
+A grade mostra os 18 golpes e quantos desafios cada um tem. Setas andam, Espaço marca,
+ou aperte o próprio golpe (Ctrl+T, Alt+D...) pra marcar e desmarcar. `a` marca todos,
+`n` nenhum e `p` volta ao padrão. A escolha fica salva em `~/.local/share/shellcombo/treino`.
+
+O padrão são os golpes menos óbvios: Ctrl+B, Ctrl+F, Ctrl+K, Alt+Backspace, Alt+D, Ctrl+Y,
+Ctrl+H, Ctrl+D, Ctrl+T, Alt+U, Alt+L e Alt+C.
+
 ## Rodar
 
 ```sh
@@ -44,7 +64,7 @@ Ctrl+L limpa a tela (só o efeito).
 
 ## Regras
 
-- 8 níveis, 70 comandos sorteados por partida, 3 vidas. Passar de nível devolve uma vida.
+- 8 níveis, 75 desafios sorteados por partida (sem repetir), 3 vidas. Passar de nível devolve uma vida.
 - Níveis: navegação → arquivos → atalhos → ler e buscar → pipes → sistema → git → mestre.
 - **Combo:** +1 por acerto, +1 por golpe da receita numa edição (cada golpe vale uma vez
   por desafio) e +1 quando você conserta um erro de digitação com Ctrl+W, Alt+Backspace ou Ctrl+U.
@@ -58,7 +78,8 @@ Ctrl+L limpa a tela (só o efeito).
 | tecla | fora dos golpes |
 |---|---|
 | Enter | roda o comando |
-| Esc | pausa (na pausa, `q` volta pro menu e ← → muda a velocidade) |
+| Tab | pula o desafio (só no treino) |
+| Esc | pausa (na pausa, `q` volta pro menu, ou termina o treino, e ← → muda a velocidade) |
 | Ctrl+C | sai |
 
 ## Velocidade
@@ -88,15 +109,18 @@ ajusta o tempo que sobra do comando na mesma proporção.
 |---|---|
 | `src/main.rs` | loop de 60 fps e leitura das teclas |
 | `src/editor.rs` | a linha de comando com os atalhos do readline |
-| `src/levels.rs` | níveis, comandos, desafios de edição e o sorteio da partida |
-| `src/game.rs` | regras: combo, golpes, pontos, vidas, tempo |
+| `src/levels.rs` | níveis, comandos, desafios de edição, treinos de golpe e o sorteio da partida |
+| `src/game.rs` | regras: combo, golpes, pontos, vidas, tempo, treino |
 | `src/app.rs` | tecla → golpe, e cada evento do jogo vira animação |
 | `src/ui.rs` | desenho das telas |
 | `src/juice.rs` | cores, partículas em braille, textos que pulam, tremida de tela |
 | `src/bigtext.rs` | fonte grande de blocos |
-| `src/record.rs` | recorde e velocidade em disco |
+| `src/record.rs` | recorde, velocidade e golpes do treino em disco |
 
 Pra criar um comando novo, adicione em `commands` do nível em `src/levels.rs`. Pra criar
 uma edição, adicione um `ed(início, alvo, receita)` em `edits`: `‸` no início marca o
 cursor, e o teste `every_edit_recipe_reaches_its_target` confere que a receita chega no alvo.
+Os treinos de golpe ficam em `DRILLS`, como `d(dificuldade, início, alvo, receita)`: a
+dificuldade (1 um golpe, 2 dois ou mais, 3 combinação) diz em que níveis da partida ele
+pode cair (`drill_tiers`). Todos aparecem no treino.
 Os testes rodam com `cargo test`.

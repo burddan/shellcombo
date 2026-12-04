@@ -16,7 +16,7 @@ use crate::{
     game::{Cue, Game, Input, SPEEDS, Screen},
     juice::{
         self, BG, Burst, CYAN, DIM, Floaters, GREEN, MAGENTA, ORANGE, Particle, Particles, RED,
-        Rgb, Rng, Shake, TEXT, WHITE, YELLOW,
+        Rgb, Rng, Shake, TEXT, TRACK, WHITE, YELLOW,
     },
     levels::Challenge,
     record, ui,
@@ -27,12 +27,32 @@ const OUTGOING_SECS: f32 = 0.28;
 /// Congelada do acerto crítico (hit-stop).
 const HIT_STOP_SECS: f32 = 0.09;
 
-/// O comando que acabou de sair (acertado ou errado), ainda na tela.
+/// O comando que acabou de sair (acertado, errado ou pulado), ainda na tela.
 pub struct Outgoing {
     pub ch: Challenge,
     pub left: f32,
-    pub hit: bool,
+    pub color: Rgb,
 }
+
+/// Linhas da grade de golpes na escolha do treino (2 colunas).
+pub const PICK_ROWS: usize = 9;
+
+/// Treino que vem marcado da primeira vez: os golpes menos óbvios (os de
+/// andar e apagar grande, Ctrl+A/E/U/W e Alt+B/F, todo mundo já usa).
+const DEFAULT_PRACTICE: [Bind; 12] = [
+    Bind::CtrlB,
+    Bind::CtrlF,
+    Bind::CtrlK,
+    Bind::AltBackspace,
+    Bind::AltD,
+    Bind::CtrlY,
+    Bind::CtrlH,
+    Bind::CtrlD,
+    Bind::CtrlT,
+    Bind::AltU,
+    Bind::AltL,
+    Bind::AltC,
+];
 
 pub struct App {
     pub game: Game,
@@ -52,6 +72,12 @@ pub struct App {
     pub view: usize,
     /// Quando a velocidade mudou (pra piscar o nome).
     pub speed_flash: f32,
+    /// Opção marcada no título (0 jogar, 1 treino).
+    pub menu: usize,
+    /// Golpe sob o cursor na escolha do treino (índice em `Bind::ALL`).
+    pub pick: usize,
+    /// Quando tentou treinar sem golpe nenhum (pra piscar o aviso).
+    pub empty_flash: f32,
     pub quit: bool,
     spawn_timer: f32,
 }
@@ -68,6 +94,7 @@ fn input_for(key: KeyEvent) -> Option<Input> {
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     Some(match key.code {
         KeyCode::Enter => Input::Enter,
+        KeyCode::Tab => Input::Skip,
         KeyCode::Backspace if alt => Input::Bind(Bind::AltBackspace),
         KeyCode::Backspace if ctrl => Input::Bind(Bind::CtrlH),
         KeyCode::Backspace => Input::Op(Op::Backspace),
@@ -107,6 +134,13 @@ impl App {
                 if let Some(i) = SPEEDS.iter().position(|s| Some(s.name) == saved.as_deref()) {
                     g.speed = i;
                 }
+                g.practice = match record::load_practice() {
+                    Some(labels) => Bind::ALL
+                        .into_iter()
+                        .filter(|b| labels.iter().any(|l| l == b.label()))
+                        .collect(),
+                    None => DEFAULT_PRACTICE.to_vec(),
+                };
                 g
             },
             effects,
@@ -122,6 +156,9 @@ impl App {
             bind_flash: [-10.0; Bind::ALL.len()],
             view: 0,
             speed_flash: -10.0,
+            menu: 0,
+            pick: Bind::CtrlB.index(),
+            empty_flash: -10.0,
             quit: false,
             spawn_timer: 0.0,
         }
@@ -178,6 +215,8 @@ impl App {
         let mut protect = Vec::new();
         match self.game.screen {
             Screen::Title => ui::title(frame, area, self),
+            Screen::PracticeSetup => ui::practice_setup(frame, area, self),
+            Screen::Summary => ui::summary(frame, area, self),
             Screen::Playing => {
                 let l = ui::layout(area, dx, dy);
                 let line = &self.game.line;
@@ -215,15 +254,36 @@ impl App {
         }
         match self.game.screen {
             Screen::Title => match key.code {
-                KeyCode::Enter => self.start(),
+                KeyCode::Enter if self.menu == 0 => self.start(),
+                KeyCode::Enter | KeyCode::Char('t') => self.open_setup(),
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::Char('j' | 'k') => self.menu ^= 1,
                 KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
                 KeyCode::Left | KeyCode::Char('h' | '-') => self.change_speed(-1),
                 KeyCode::Right | KeyCode::Char('l' | '+' | '=') => self.change_speed(1),
                 _ => {}
             },
+            Screen::PracticeSetup => self.setup_key(key),
             Screen::GameOver | Screen::Won => match key.code {
                 KeyCode::Enter => self.start(),
                 KeyCode::Esc => self.back_to_title(),
+                _ => {}
+            },
+            Screen::Summary => match key.code {
+                KeyCode::Enter => self.start_practice(),
+                KeyCode::Tab | KeyCode::Char('e') => self.open_setup(),
+                KeyCode::Esc => self.back_to_title(),
+                _ => {}
+            },
+            Screen::Playing if self.game.paused && self.game.practicing() => match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.game.toggle_pause(),
+                KeyCode::Char('q') => {
+                    let cues = self.game.finish_practice();
+                    self.handle(cues);
+                }
                 _ => {}
             },
             Screen::Playing if self.game.paused => match key.code {
@@ -264,14 +324,95 @@ impl App {
         }
     }
 
-    fn start(&mut self) {
+    /// Escolha do treino: anda na grade, marca e desmarca. Apertar o próprio
+    /// golpe (Ctrl+T, Alt+D...) também marca.
+    fn setup_key(&mut self, key: KeyEvent) {
+        if let Some(Input::Bind(b)) = input_for(key) {
+            self.pick = b.index();
+            self.toggle_practice(b);
+            return;
+        }
+        let (row, col) = (self.pick % PICK_ROWS, self.pick / PICK_ROWS);
+        match key.code {
+            KeyCode::Esc => self.back_to_title(),
+            KeyCode::Enter => self.start_practice(),
+            KeyCode::Up | KeyCode::Char('k') if row > 0 => self.pick -= 1,
+            KeyCode::Down | KeyCode::Char('j') if row + 1 < PICK_ROWS => self.pick += 1,
+            KeyCode::Left | KeyCode::Char('h') if col > 0 => self.pick -= PICK_ROWS,
+            KeyCode::Right | KeyCode::Char('l') if self.pick + PICK_ROWS < Bind::ALL.len() => {
+                self.pick += PICK_ROWS
+            }
+            KeyCode::Char(' ' | 'x') => self.toggle_practice(Bind::ALL[self.pick]),
+            KeyCode::Char('a') => {
+                self.game.practice = Bind::ALL.to_vec();
+                self.save_practice();
+            }
+            KeyCode::Char('n') => {
+                self.game.practice.clear();
+                self.save_practice();
+            }
+            KeyCode::Char('p') => {
+                self.game.practice = DEFAULT_PRACTICE.to_vec();
+                self.save_practice();
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_practice(&mut self, b: Bind) {
+        let p = &mut self.game.practice;
+        match p.iter().position(|&x| x == b) {
+            Some(i) => {
+                p.remove(i);
+            }
+            None => p.push(b),
+        }
+        self.bind_flash[b.index()] = self.time;
+        self.save_practice();
+    }
+
+    fn save_practice(&mut self) {
+        // na ordem do painel, pra ficar igual toda vez
+        self.game.practice.sort_by_key(|b| b.index());
+        let labels: Vec<&str> = self.game.practice.iter().map(|b| b.label()).collect();
+        record::save_practice(&labels);
+    }
+
+    fn open_setup(&mut self) {
+        self.game.screen = Screen::PracticeSetup;
+        self.game.paused = false;
+        self.menu = 1;
+        self.particles.clear();
+        self.floaters.clear();
+        self.outgoing = None;
+        self.bind_flash = [-10.0; Bind::ALL.len()];
+        self.effects
+            .add_unique_effect("screen", fx::coalesce((500, Interpolation::ExpoOut)));
+    }
+
+    /// Limpa o que sobrou da partida anterior antes de começar outra.
+    fn reset(&mut self) {
         self.particles.clear();
         self.floaters.clear();
         self.outgoing = None;
         self.freeze = 0.0;
         self.shown_score = 0.0;
         self.bind_flash = [-10.0; Bind::ALL.len()];
+    }
+
+    fn start(&mut self) {
+        self.reset();
         let cues = self.game.start();
+        self.handle(cues);
+    }
+
+    fn start_practice(&mut self) {
+        if self.game.practice.is_empty() {
+            self.empty_flash = self.time;
+            return;
+        }
+        self.reset();
+        let cues = self.game.start_practice();
         self.handle(cues);
     }
 
@@ -367,7 +508,7 @@ impl App {
                     self.outgoing = Some(Outgoing {
                         ch,
                         left: OUTGOING_SECS,
-                        hit: true,
+                        color: GREEN,
                     });
                     self.shatter_target(&l, ch.target, &[GREEN, GREEN, WHITE]);
                     let len = ch.target.chars().count();
@@ -398,7 +539,7 @@ impl App {
                     self.outgoing = Some(Outgoing {
                         ch,
                         left: OUTGOING_SECS,
-                        hit: false,
+                        color: RED,
                     });
                     self.shatter_target(&l, ch.target, &[RED, Rgb(150, 40, 60)]);
                     self.shake.add(0.9);
@@ -428,7 +569,17 @@ impl App {
                         );
                     }
                 }
-                Cue::GameOver | Cue::Won => {
+                Cue::Skipped { at } => {
+                    // pulado: sai cinza, sem tremer
+                    let ch = self.game.run[at];
+                    self.outgoing = Some(Outgoing {
+                        ch,
+                        left: OUTGOING_SECS,
+                        color: DIM,
+                    });
+                    self.shatter_target(&l, ch.target, &[DIM, TRACK]);
+                }
+                Cue::GameOver | Cue::Won | Cue::Summary => {
                     self.particles.clear();
                     self.floaters.clear();
                     if self.game.new_record {
@@ -447,7 +598,7 @@ impl App {
         use Interpolation::*;
         let target = match &self.outgoing {
             Some(out) => {
-                let c = if out.hit && after_hit { GREEN } else { RED };
+                let c = if after_hit { GREEN } else { out.color };
                 fx::sequence(&[
                     fx::parallel(&[
                         fx::fade_to_fg(c.color(), (140, QuadOut)),
@@ -588,7 +739,7 @@ impl App {
     fn ambient(&mut self, dt: f32) {
         let area = self.size;
         match self.game.screen {
-            Screen::Title => {
+            Screen::Title | Screen::PracticeSetup => {
                 self.spawn_timer += dt * 28.0;
                 while self.spawn_timer >= 1.0 {
                     self.spawn_timer -= 1.0;
@@ -678,6 +829,7 @@ mod tests {
             Some(Input::Op(Op::Insert('A')))
         );
         assert_eq!(input_for(key(KeyCode::Char('z'), ctrl)), None);
+        assert_eq!(input_for(key(KeyCode::Tab, none)), Some(Input::Skip));
         assert_eq!(
             input_for(key(KeyCode::Left, none)),
             Some(Input::Op(Op::Left))

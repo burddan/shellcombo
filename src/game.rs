@@ -46,9 +46,21 @@ pub const DEFAULT_SPEED: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Title,
+    /// Escolhendo os golpes do treino.
+    PracticeSetup,
     Playing,
     GameOver,
     Won,
+    /// Fim do treino.
+    Summary,
+}
+
+/// Partida valendo (vidas, relógio, recorde) ou treino (sem nada disso:
+/// errar só faz tentar de novo, e Tab pula).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Arcade,
+    Practice,
 }
 
 /// Uma tecla que chega na partida.
@@ -59,6 +71,8 @@ pub enum Input {
     /// Atalho do readline: vale combo quando é golpe da receita.
     Bind(Bind),
     Enter,
+    /// Tab: pula o desafio (só no treino).
+    Skip,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +87,9 @@ pub enum Feedback {
     Miss {
         target: &'static str,
         timeout: bool,
+    },
+    Skipped {
+        target: &'static str,
     },
 }
 
@@ -122,8 +139,14 @@ pub enum Cue {
         broke: u32,
         timeout: bool,
     },
+    /// Pulou com Tab (treino).
+    Skipped {
+        at: usize,
+    },
     GameOver,
     Won,
+    /// Saiu do treino: tela de resumo.
+    Summary,
 }
 
 pub struct Game {
@@ -156,6 +179,17 @@ pub struct Game {
     pub new_record: bool,
     /// Índice em `SPEEDS`.
     pub speed: usize,
+    pub mode: Mode,
+    /// Golpes escolhidos pro treino (passa de uma partida pra outra).
+    pub practice: Vec<Bind>,
+    /// Segundos no desafio atual (contando as tentativas erradas).
+    pub elapsed: f32,
+    /// Quanto levou o último acerto, e a soma de todos (pra média do treino).
+    pub last_secs: f32,
+    pub hit_secs: f32,
+    /// Treino: Enter errado (tenta de novo) e desafios pulados.
+    pub misses: u32,
+    pub skips: u32,
     rng: Rng,
 }
 
@@ -207,8 +241,19 @@ impl Game {
             record,
             new_record: false,
             speed: DEFAULT_SPEED,
+            mode: Mode::Arcade,
+            practice: Vec::new(),
+            elapsed: 0.0,
+            last_secs: 0.0,
+            hit_secs: 0.0,
+            misses: 0,
+            skips: 0,
             rng,
         }
+    }
+
+    pub fn practicing(&self) -> bool {
+        self.mode == Mode::Practice
     }
 
     pub fn current(&self) -> &Challenge {
@@ -228,9 +273,9 @@ impl Game {
         self.current().time_limit() * SPEEDS[self.speed].time.unwrap_or(1.0)
     }
 
-    /// O relógio corre? Na velocidade "sem tempo", não.
+    /// O relógio corre? Na velocidade "sem tempo" e no treino, não.
     pub fn timed(&self) -> bool {
-        SPEEDS[self.speed].time.is_some()
+        !self.practicing() && SPEEDS[self.speed].time.is_some()
     }
 
     pub fn time_frac(&self) -> f32 {
@@ -242,7 +287,11 @@ impl Game {
     }
 
     fn speed_bonus(&self) -> f32 {
-        SPEEDS[self.speed].points
+        if self.practicing() {
+            1.0
+        } else {
+            SPEEDS[self.speed].points
+        }
     }
 
     /// Muda a velocidade `delta` passos. No meio de um comando, o tempo que
@@ -285,11 +334,61 @@ impl Game {
         *self = Self {
             screen: Screen::Playing,
             speed: self.speed,
+            practice: std::mem::take(&mut self.practice),
             ..Self::new(rng, self.record)
         };
         let mut cues = vec![Cue::Started];
         self.load(&mut cues, None, false);
         cues
+    }
+
+    /// Começa o treino com os golpes de `practice`. Sem nenhuma edição que use
+    /// esses golpes, fica na escolha.
+    pub fn start_practice(&mut self) -> Vec<Cue> {
+        let rng = Rng::from_seed(self.rng.next_u64());
+        *self = Self {
+            screen: Screen::Playing,
+            mode: Mode::Practice,
+            speed: self.speed,
+            practice: std::mem::take(&mut self.practice),
+            ..Self::new(rng, self.record)
+        };
+        self.run.clear();
+        self.top_up();
+        if self.run.is_empty() {
+            self.screen = Screen::PracticeSetup;
+            return Vec::new();
+        }
+        let mut cues = vec![Cue::Started];
+        self.load(&mut cues, None, false);
+        cues
+    }
+
+    /// Sai do treino pro resumo. O recorde não muda: treino não vale ponto de verdade.
+    pub fn finish_practice(&mut self) -> Vec<Cue> {
+        self.screen = Screen::Summary;
+        self.paused = false;
+        self.line.clear();
+        vec![Cue::Summary]
+    }
+
+    /// Treino não acaba: quando a fila está no fim, embaralha outra volta.
+    fn top_up(&mut self) {
+        while self.run.len() < self.index + 4 {
+            let mut more = levels::practice_run(&self.practice, &mut self.rng);
+            if more.is_empty() {
+                return;
+            }
+            // não repete o último logo de cara
+            if let Some(last) = self.run.last()
+                && more.len() > 1
+                && more[0].target == last.target
+            {
+                let n = more.len() - 1;
+                more.swap(0, n);
+            }
+            self.run.extend(more);
+        }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -304,6 +403,7 @@ impl Game {
         self.credited.clear();
         self.clean = true;
         self.fixed = false;
+        self.elapsed = 0.0;
         self.time_left = self.time_limit();
         if prev_level != Some(ch.level) {
             // passar de nível devolve uma vida
@@ -322,6 +422,9 @@ impl Game {
     fn advance(&mut self, cues: &mut Vec<Cue>, after_hit: bool) {
         let prev = self.current().level;
         self.index += 1;
+        if self.practicing() {
+            self.top_up();
+        }
         if self.index >= self.run.len() {
             self.line.clear();
             self.finish(Screen::Won, cues);
@@ -380,8 +483,19 @@ impl Game {
                 }
             }
             Input::Bind(bind) => self.use_bind(bind, &mut cues),
+            Input::Skip if self.practicing() => self.skip(&mut cues),
+            Input::Skip => {}
         }
         cues
+    }
+
+    fn skip(&mut self, cues: &mut Vec<Cue>) {
+        self.skips += 1;
+        self.feedback = Feedback::Skipped {
+            target: self.current().target,
+        };
+        cues.push(Cue::Skipped { at: self.index });
+        self.advance(cues, false);
     }
 
     fn use_bind(&mut self, bind: Bind, cues: &mut Vec<Cue>) {
@@ -445,6 +559,8 @@ impl Game {
         }
         let points = points.round() as u64;
         self.score += points;
+        self.last_secs = self.elapsed;
+        self.hit_secs += self.elapsed;
         self.feedback = Feedback::Hit {
             points,
             crit,
@@ -464,7 +580,6 @@ impl Game {
     fn miss(&mut self, cues: &mut Vec<Cue>, timeout: bool) {
         let broke = self.combo;
         self.combo = 0;
-        self.lives = self.lives.saturating_sub(1);
         self.feedback = Feedback::Miss {
             target: self.current().target,
             timeout,
@@ -474,6 +589,18 @@ impl Game {
             broke,
             timeout,
         });
+        if self.practicing() {
+            // sem castigo: a linha volta como começou e tenta de novo
+            self.misses += 1;
+            let ch = *self.current();
+            self.line.set(ch.start());
+            self.credited.clear();
+            self.clean = true;
+            self.fixed = false;
+            cues.push(Cue::Shown { after_hit: false });
+            return;
+        }
+        self.lives = self.lives.saturating_sub(1);
         if self.lives == 0 {
             self.finish(Screen::GameOver, cues);
         } else {
@@ -495,6 +622,7 @@ impl Game {
             return cues;
         }
         self.active += dt;
+        self.elapsed += dt;
         if !self.timed() {
             return cues;
         }
@@ -552,6 +680,7 @@ mod tests {
         start: "cat log.txt",
         target: "sudo cat log.txt",
         steps: &[Step::K(Bind::CtrlA), Step::T("sudo ")],
+        tier: 0,
     };
 
     #[test]
@@ -802,6 +931,95 @@ mod tests {
         g.change_speed(1);
         assert!(g.timed());
         assert!((g.time_left - g.time_limit()).abs() < 1e-4);
+    }
+
+    fn practice(binds: &[Bind]) -> Game {
+        let mut g = Game::new(Rng::from_seed(2), 0);
+        g.practice = binds.to_vec();
+        g.start_practice();
+        g.banner = 0.0;
+        g
+    }
+
+    /// Resolve o desafio atual pela receita e dá Enter.
+    fn solve(g: &mut Game) -> Vec<Cue> {
+        let steps = g.current().edit.expect("edição").steps;
+        for step in steps {
+            match step {
+                Step::K(b) => {
+                    g.press(Input::Bind(*b));
+                }
+                Step::T(s) => {
+                    type_str(g, s);
+                }
+            }
+        }
+        g.press(Input::Enter)
+    }
+
+    #[test]
+    fn practice_only_brings_the_chosen_binds_and_never_ends() {
+        let mut g = practice(&[Bind::CtrlT]);
+        assert_eq!(g.screen, Screen::Playing);
+        assert!(g.practicing() && !g.timed());
+        for _ in 0..60 {
+            assert!(g.current().edit.unwrap().uses(Bind::CtrlT));
+            let cues = solve(&mut g);
+            assert!(matches!(cues[0], Cue::Hit { crit: false, .. }), "{cues:?}");
+        }
+        assert_eq!(g.screen, Screen::Playing, "treino não acaba sozinho");
+        assert_eq!(g.hits, 60);
+        assert!(g.run.len() > g.index + 2, "sempre tem o que vem a seguir");
+    }
+
+    #[test]
+    fn practice_miss_costs_nothing_and_retries() {
+        let mut g = practice(&[Bind::AltD]);
+        let start = g.current().start();
+        let index = g.index;
+        g.press(Input::Bind(Bind::AltD));
+        type_str(&mut g, "zz");
+        g.combo = 4;
+        let cues = g.press(Input::Enter);
+        assert!(
+            matches!(cues[0], Cue::Miss { at, .. } if at == index),
+            "{cues:?}"
+        );
+        assert_eq!(cues[1], Cue::Shown { after_hit: false });
+        assert_eq!((g.index, g.lives, g.misses), (index, MAX_LIVES, 1));
+        assert_eq!(g.line.text(), start.replace(crate::editor::CURSOR_MARK, ""));
+        assert!(g.credited.is_empty(), "os golpes valem de novo");
+        // o relógio não corre: esperar não custa nada
+        assert!(g.tick(10_000.0).is_empty());
+        assert_eq!(g.index, index);
+        // e dá pra acertar na segunda
+        let cues = solve(&mut g);
+        assert!(matches!(cues[0], Cue::Hit { .. }), "{cues:?}");
+        assert!(g.last_secs >= 10_000.0, "o tempo conta as tentativas");
+    }
+
+    #[test]
+    fn tab_skips_only_in_practice() {
+        let mut g = practice(&[Bind::CtrlK]);
+        let cues = g.press(Input::Skip);
+        assert_eq!(cues[0], Cue::Skipped { at: 0 });
+        assert_eq!((g.index, g.skips), (1, 1));
+        assert!(matches!(g.feedback, Feedback::Skipped { .. }));
+        assert_eq!(g.finish_practice(), vec![Cue::Summary]);
+        assert_eq!(g.screen, Screen::Summary);
+        assert_eq!(g.record, 0, "treino não mexe no recorde");
+        // a escolha fica pra próxima
+        g.start();
+        assert_eq!(g.practice, vec![Bind::CtrlK]);
+        assert!(!g.practicing());
+        g.banner = 0.0;
+        assert!(g.press(Input::Skip).is_empty(), "valendo, Tab não pula");
+    }
+
+    #[test]
+    fn practice_without_edits_stays_in_setup() {
+        let g = practice(&[]);
+        assert_eq!(g.screen, Screen::PracticeSetup);
     }
 
     #[test]

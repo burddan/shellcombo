@@ -1,5 +1,6 @@
 //! O que fica salvo em disco, em `$XDG_DATA_HOME/shellcombo/`
-//! (ou `~/.local/share/shellcombo/`): o recorde e a velocidade escolhida.
+//! (ou `~/.local/share/shellcombo/`): o recorde, a velocidade escolhida e
+//! os golpes marcados pro treino.
 
 use std::{fs, path::PathBuf};
 
@@ -40,4 +41,19 @@ pub fn load_speed() -> Option<String> {
 
 pub fn save_speed(name: &str) {
     write("velocidade", name);
+}
+
+/// Golpes marcados pro treino, pelo nome ("Ctrl+T Alt+D ..."). `None` se
+/// nunca escolheu.
+pub fn load_practice() -> Option<Vec<String>> {
+    Some(
+        read("treino")?
+            .split_whitespace()
+            .map(String::from)
+            .collect(),
+    )
+}
+
+pub fn save_practice(labels: &[&str]) {
+    write("treino", &labels.join(" "));
 }
