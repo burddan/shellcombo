@@ -55,6 +55,12 @@ Ctrl+L limpa a tela (só o efeito).
 - **Errou o Enter ou o tempo acabou:** perde uma vida, o combo zera e vem o próximo comando.
 - O recorde fica em `~/.local/share/shellcombo/recorde`.
 
+| tecla | fora dos golpes |
+|---|---|
+| Enter | roda o comando |
+| Esc | pausa (na pausa, `q` volta pro menu e ← → muda a velocidade) |
+| Ctrl+C | sai |
+
 ## Velocidade
 
 Na tela de título ou na pausa (Esc), **← →** muda a velocidade. Ela muda o tempo de
@@ -71,12 +77,6 @@ cada comando e vale pra próxima partida também (fica salva em
 
 Mais rápido vale mais ponto, pro recorde continuar justo. Mudar no meio da partida
 ajusta o tempo que sobra do comando na mesma proporção.
-
-| tecla | fora dos golpes |
-|---|---|
-| Enter | roda o comando |
-| Esc | pausa (na pausa, `q` volta pro menu e ← → muda a velocidade) |
-| Ctrl+C | sai |
 
 ## Código
 
