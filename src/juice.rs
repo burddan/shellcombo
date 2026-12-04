@@ -10,7 +10,11 @@ impl Rgb {
     pub fn lerp(self, other: Rgb, t: f32) -> Rgb {
         let t = t.clamp(0.0, 1.0);
         let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-        Rgb(mix(self.0, other.0), mix(self.1, other.1), mix(self.2, other.2))
+        Rgb(
+            mix(self.0, other.0),
+            mix(self.1, other.1),
+            mix(self.2, other.2),
+        )
     }
 
     pub fn color(self) -> Color {
@@ -246,7 +250,10 @@ impl Particles {
             }
             let (dx, dy) = (p.x as usize, p.y as usize);
             let (cx, cy) = (dx / 2, dy / 4);
-            let (Some(lx), Some(ly)) = (cx.checked_sub(area.x as usize), cy.checked_sub(area.y as usize)) else {
+            let (Some(lx), Some(ly)) = (
+                cx.checked_sub(area.x as usize),
+                cy.checked_sub(area.y as usize),
+            ) else {
                 continue;
             };
             if lx >= w || ly >= h {
@@ -266,14 +273,23 @@ impl Particles {
             }
         }
         for (i, slot) in cells.iter().enumerate() {
-            let Some((mask, color, t)) = slot else { continue };
-            let pos = ratatui::layout::Position::new(area.x + (i % w) as u16, area.y + (i / w) as u16);
+            let Some((mask, color, t)) = slot else {
+                continue;
+            };
+            let pos =
+                ratatui::layout::Position::new(area.x + (i % w) as u16, area.y + (i / w) as u16);
             if protect.is_some_and(|r| r.contains(pos)) {
                 continue;
             }
-            let Some(cell) = buf.cell_mut(pos) else { continue };
+            let Some(cell) = buf.cell_mut(pos) else {
+                continue;
+            };
             let sym = cell.symbol();
-            let empty = sym == " " || sym.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c));
+            let empty = sym == " "
+                || sym
+                    .chars()
+                    .next()
+                    .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c));
             if !empty {
                 continue;
             }
@@ -294,7 +310,10 @@ mod tests {
     fn combo_color_goes_blue_to_red() {
         assert_eq!(combo_color(1, 0.0), Rgb(80, 175, 255));
         assert_eq!(combo_color(10, 0.0), Rgb(185, 95, 255));
-        assert_eq!(combo_color(20, 0.0).0, Rgb(255, 70, 115).lerp(Rgb(255, 210, 90), 0.25).0);
+        assert_eq!(
+            combo_color(20, 0.0).0,
+            Rgb(255, 70, 115).lerp(Rgb(255, 210, 90), 0.25).0
+        );
     }
 
     #[test]
@@ -313,9 +332,27 @@ mod tests {
         buf[(1, 0)].set_char('A');
         let mut ps = Particles::default();
         for (x, y) in [(0.0, 0.0), (1.0, 0.0)] {
-            ps.push(Particle { x: x * 2.0, y: y * 4.0, vx: 0.0, vy: 0.0, age: 0.0, life: 1.0, gravity: 0.0, color: WHITE });
+            ps.push(Particle {
+                x: x * 2.0,
+                y: y * 4.0,
+                vx: 0.0,
+                vy: 0.0,
+                age: 0.0,
+                life: 1.0,
+                gravity: 0.0,
+                color: WHITE,
+            });
         }
-        ps.push(Particle { x: 4.0, y: 4.0, vx: 0.0, vy: 0.0, age: 0.0, life: 1.0, gravity: 0.0, color: WHITE });
+        ps.push(Particle {
+            x: 4.0,
+            y: 4.0,
+            vx: 0.0,
+            vy: 0.0,
+            age: 0.0,
+            life: 1.0,
+            gravity: 0.0,
+            color: WHITE,
+        });
         ps.render(&mut buf, area, Some(Rect::new(2, 1, 1, 1)));
         assert_eq!(buf[(0, 0)].symbol(), "\u{2801}");
         assert_eq!(buf[(1, 0)].symbol(), "A", "texto não é coberto");

@@ -15,8 +15,8 @@ use crate::{
     challenges::CHALLENGES,
     game::{Cue, Game, Screen},
     juice::{
-        self, BG, Burst, CYAN, DIM, GREEN, MAGENTA, ORANGE, Particle, Particles, RED, Rgb, Rng, Shake, TEXT, WHITE,
-        YELLOW,
+        self, BG, Burst, CYAN, DIM, GREEN, MAGENTA, ORANGE, Particle, Particles, RED, Rgb, Rng,
+        Shake, TEXT, WHITE, YELLOW,
     },
     ui,
 };
@@ -53,7 +53,13 @@ impl App {
         let mut effects = EffectManager::default();
         effects.add_unique_effect(
             "screen",
-            fx::sweep_in(Motion::UpToDown, 12, 4, BG.color(), (900, Interpolation::QuadOut)),
+            fx::sweep_in(
+                Motion::UpToDown,
+                12,
+                4,
+                BG.color(),
+                (900, Interpolation::QuadOut),
+            ),
         );
         Self {
             game: Game::new(),
@@ -108,7 +114,10 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame, dt: Duration) {
         let area = frame.area();
         self.size = area;
-        frame.render_widget(Block::new().style(Style::new().bg(BG.color()).fg(TEXT.color())), area);
+        frame.render_widget(
+            Block::new().style(Style::new().bg(BG.color()).fg(TEXT.color())),
+            area,
+        );
         if area.width < ui::MIN_W || area.height < ui::MIN_H {
             ui::too_small(frame, area);
             return;
@@ -135,7 +144,9 @@ impl App {
         self.effects.process_effects(dt, frame.buffer_mut(), area);
         self.particles.render(frame.buffer_mut(), area, protect);
         if self.freeze > 0.0 {
-            frame.buffer_mut().set_style(area, Style::new().add_modifier(Modifier::REVERSED));
+            frame
+                .buffer_mut()
+                .set_style(area, Style::new().add_modifier(Modifier::REVERSED));
         }
     }
 
@@ -230,12 +241,18 @@ impl App {
                     } else {
                         fx::coalesce((380, QuadOut))
                     };
-                    self.effects
-                        .add_unique_effect("challenge", prompt.with_area(ui::panel_inner(l.challenge)));
+                    self.effects.add_unique_effect(
+                        "challenge",
+                        prompt.with_area(ui::panel_inner(l.challenge)),
+                    );
                     self.effects
                         .add_unique_effect("files", files.with_area(ui::panel_inner(l.files)));
                 }
-                Cue::Hit { solved, crit, milestone } => {
+                Cue::Hit {
+                    solved,
+                    crit,
+                    milestone,
+                } => {
                     if self.game.banner <= 0.0 {
                         self.outgoing = Some((solved, OUTGOING_SECS));
                         self.shatter_prompt(&l, solved);
@@ -264,7 +281,8 @@ impl App {
                         self.freeze = HIT_STOP_SECS;
                     }
                     if milestone {
-                        let rainbow: Vec<Rgb> = (0..12).map(|i| juice::hue(i as f32 / 12.0)).collect();
+                        let rainbow: Vec<Rgb> =
+                            (0..12).map(|i| juice::hue(i as f32 / 12.0)).collect();
                         let (cx, cy) = (l.combo.x as f32 + 10.0, l.combo.y as f32 + 2.0);
                         self.particles.burst(
                             &mut self.rng,
@@ -289,7 +307,11 @@ impl App {
                     self.shake.add(0.9);
                     self.effects.add_unique_effect(
                         "flash",
-                        fx::fade_from(Rgb(255, 90, 90).color(), Rgb(110, 12, 24).color(), (450, QuadOut)),
+                        fx::fade_from(
+                            Rgb(255, 90, 90).color(),
+                            Rgb(110, 12, 24).color(),
+                            (450, QuadOut),
+                        ),
                     );
                     if broke >= 3 {
                         // o combo quebra em cacos que caem
@@ -408,8 +430,12 @@ impl App {
                     self.spawn_timer = 0.0;
                     let base = juice::hue(self.rng.f32());
                     let colors = [base, base.lerp(WHITE, 0.5), YELLOW, CYAN];
-                    let x = self.rng.range(area.width as f32 * 0.1, area.width as f32 * 0.9);
-                    let y = self.rng.range(area.height as f32 * 0.12, area.height as f32 * 0.5);
+                    let x = self
+                        .rng
+                        .range(area.width as f32 * 0.1, area.width as f32 * 0.9);
+                    let y = self
+                        .rng
+                        .range(area.height as f32 * 0.12, area.height as f32 * 0.5);
                     self.particles.burst(
                         &mut self.rng,
                         &Burst {

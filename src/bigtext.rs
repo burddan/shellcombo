@@ -45,7 +45,15 @@ pub fn width(text: &str, scale: u16) -> u16 {
 
 /// Desenha `text` a partir de (x, y) sem sair de `clip`. `color` recebe a
 /// coluna relativa ao começo do texto (pra fazer gradiente).
-pub fn draw(buf: &mut Buffer, clip: Rect, x: u16, y: u16, text: &str, scale: u16, color: impl Fn(u16) -> Color) {
+pub fn draw(
+    buf: &mut Buffer,
+    clip: Rect,
+    x: u16,
+    y: u16,
+    text: &str,
+    scale: u16,
+    color: impl Fn(u16) -> Color,
+) {
     let mut cx = x;
     for ch in text.chars() {
         let g = glyph(ch);

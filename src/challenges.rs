@@ -15,12 +15,30 @@ pub struct Challenge {
 }
 
 pub const LEVELS: &[Level] = &[
-    Level { name: "echo", tagline: "escrever coisas" },
-    Level { name: "cat", tagline: "ler arquivos" },
-    Level { name: "grep", tagline: "filtrar linhas" },
-    Level { name: "head · tail · wc", tagline: "pedaços e contagem" },
-    Level { name: "awk", tagline: "colunas" },
-    Level { name: "pipes |", tagline: "juntar tudo" },
+    Level {
+        name: "echo",
+        tagline: "escrever coisas",
+    },
+    Level {
+        name: "cat",
+        tagline: "ler arquivos",
+    },
+    Level {
+        name: "grep",
+        tagline: "filtrar linhas",
+    },
+    Level {
+        name: "head · tail · wc",
+        tagline: "pedaços e contagem",
+    },
+    Level {
+        name: "awk",
+        tagline: "colunas",
+    },
+    Level {
+        name: "pipes |",
+        tagline: "juntar tudo",
+    },
 ];
 
 pub const FILES: &[(&str, &str)] = &[
@@ -222,7 +240,12 @@ impl Challenge {
 
     /// Segundos pra responder: 8s fixos + um tanto por letra da resposta mais curta.
     pub fn time_limit(&self) -> f32 {
-        let shortest = self.answers.iter().map(|a| a.chars().count()).min().unwrap_or(10);
+        let shortest = self
+            .answers
+            .iter()
+            .map(|a| a.chars().count())
+            .min()
+            .unwrap_or(10);
         8.0 + 0.45 * shortest as f32
     }
 }
@@ -252,7 +275,10 @@ mod tests {
 
     #[test]
     fn wrong_commands_are_rejected() {
-        assert!(!CHALLENGES[2].accepts("echo combo > nota.txt"), "> não é >>");
+        assert!(
+            !CHALLENGES[2].accepts("echo combo > nota.txt"),
+            "> não é >>"
+        );
         assert!(!CHALLENGES[6].accepts("grep erro log.txt"));
         assert!(!CHALLENGES[3].accepts("cat"));
         assert!(!CHALLENGES[3].accepts(""));

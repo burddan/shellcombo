@@ -51,9 +51,10 @@ pub fn layout(area: Rect, dx: i16, dy: i16) -> PlayLayout {
         Constraint::Length(1),
     ])
     .areas(inner);
-    let [challenge, files] = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(mid);
-    let [combo, stats] =
-        Layout::horizontal([Constraint::Length(28), Constraint::Min(10)]).areas(hud.inner(Margin::new(1, 1)));
+    let [challenge, files] =
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(mid);
+    let [combo, stats] = Layout::horizontal([Constraint::Length(28), Constraint::Min(10)])
+        .areas(hud.inner(Margin::new(1, 1)));
     PlayLayout {
         hud,
         combo,
@@ -120,7 +121,10 @@ fn span<'a>(text: impl Into<Cow<'a, str>>, c: Rgb) -> Span<'a> {
 }
 
 fn bold<'a>(text: impl Into<Cow<'a, str>>, c: Rgb) -> Span<'a> {
-    Span::styled(text, Style::new().fg(c.color()).add_modifier(Modifier::BOLD))
+    Span::styled(
+        text,
+        Style::new().fg(c.color()).add_modifier(Modifier::BOLD),
+    )
 }
 
 fn panel(title: impl Into<Cow<'static, str>>, border: Rgb) -> Block<'static> {
@@ -137,7 +141,9 @@ fn timer_bar(buf: &mut Buffer, area: Rect, frac: f32, color: Rgb) {
     let full = total.floor() as u16;
     let rest = ((total - full as f32) * 8.0) as usize;
     for i in 0..area.width {
-        let Some(cell) = buf.cell_mut((area.x + i, area.y)) else { continue };
+        let Some(cell) = buf.cell_mut((area.x + i, area.y)) else {
+            continue;
+        };
         if i < full {
             cell.set_char('█').fg = color.color();
         } else if i == full && rest > 0 {
@@ -154,12 +160,19 @@ pub fn too_small(frame: &mut Frame, area: Rect) {
         area.width, area.height
     );
     let rect = centered(area, area.width, 1);
-    frame.render_widget(Paragraph::new(Line::from(span(msg, YELLOW)).centered()), rect);
+    frame.render_widget(
+        Paragraph::new(Line::from(span(msg, YELLOW)).centered()),
+        rect,
+    );
 }
 
 pub fn title(frame: &mut Frame, area: Rect, app: &App) {
     let word = "SHELLCOMBO";
-    let scale = if bigtext::width(word, 2) + 6 <= area.width { 2 } else { 1 };
+    let scale = if bigtext::width(word, 2) + 6 <= area.width {
+        2
+    } else {
+        1
+    };
     let x = area.x + area.width.saturating_sub(bigtext::width(word, scale)) / 2;
     let y = area.y + (area.height / 2).saturating_sub(7);
     let t = app.time;
@@ -182,7 +195,12 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         ))
         .centered(),
         Line::raw(""),
-        Line::from(if blink { bold("[ Enter ] começar", YELLOW) } else { span("", DIM) }).centered(),
+        Line::from(if blink {
+            bold("[ Enter ] começar", YELLOW)
+        } else {
+            span("", DIM)
+        })
+        .centered(),
         Line::from(span("Esc sai", DIM)).centered(),
     ];
     let rect = Rect {
@@ -215,36 +233,60 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         2,
         |_| digits.color(),
     );
-    let hearts: String = (0..MAX_LIVES).map(|i| if i < g.lives { "♥ " } else { "♡ " }).collect();
+    let hearts: String = (0..MAX_LIVES)
+        .map(|i| if i < g.lives { "♥ " } else { "♡ " })
+        .collect();
     let stats = vec![
-        Line::from(vec![span("PONTOS   ", DIM), bold(thousands(app.shown_score.round() as u64), TEXT)]),
+        Line::from(vec![
+            span("PONTOS   ", DIM),
+            bold(thousands(app.shown_score.round() as u64), TEXT),
+        ]),
         Line::from(vec![
             span("NÍVEL    ", DIM),
             span(format!("{}/{}  ", current.level + 1, LEVELS.len()), TEXT),
             bold(level.name, CYAN),
         ]),
         Line::from(vec![span("VIDAS    ", DIM), bold(hearts, RED)]),
-        Line::from(vec![span("MULT     ", DIM), bold(format!("x{}", g.multiplier()), digits)]),
-        Line::from(vec![span("RECORDE  ", DIM), span(format!("combo {}", g.best_combo), TEXT)]),
+        Line::from(vec![
+            span("MULT     ", DIM),
+            bold(format!("x{}", g.multiplier()), digits),
+        ]),
+        Line::from(vec![
+            span("RECORDE  ", DIM),
+            span(format!("combo {}", g.best_combo), TEXT),
+        ]),
     ];
     frame.render_widget(Paragraph::new(stats), l.stats);
 
     // desafio e arquivos
     let number = (g.index + 1).min(CHALLENGES.len());
-    frame.render_widget(panel(format!(" desafio {number}/{} ", CHALLENGES.len()), BORDER), l.challenge);
+    frame.render_widget(
+        panel(format!(" desafio {number}/{} ", CHALLENGES.len()), BORDER),
+        l.challenge,
+    );
     frame.render_widget(panel(" arquivos ", BORDER), l.files);
     if g.banner <= 0.0 {
         let mut lines = vec![Line::from(bold(shown.prompt, TEXT))];
         if g.retry && app.outgoing.is_none() {
             lines.push(Line::raw(""));
-            lines.push(Line::from(vec![span("resposta  ", DIM), bold(shown.answer(), YELLOW)]));
+            lines.push(Line::from(vec![
+                span("resposta  ", DIM),
+                bold(shown.answer(), YELLOW),
+            ]));
         }
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), panel_inner(l.challenge));
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: true }),
+            panel_inner(l.challenge),
+        );
 
         let mut files = Vec::new();
         for name in shown.files {
             files.push(Line::from(vec![span("▍", CYAN), bold(*name, CYAN)]));
-            files.extend(challenges::file(name).lines().map(|row| Line::from(span(format!("  {row}"), DIM))));
+            files.extend(
+                challenges::file(name)
+                    .lines()
+                    .map(|row| Line::from(span(format!("  {row}"), DIM))),
+            );
         }
         if files.is_empty() {
             files.push(Line::from(span("(nenhum arquivo)", DIM)));
@@ -261,7 +303,12 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         frame.render_widget(Paragraph::new(label), l.timer);
     } else {
         let f = g.time_frac();
-        timer_bar(frame.buffer_mut(), l.timer, f, juice::timer_color(f, app.time));
+        timer_bar(
+            frame.buffer_mut(),
+            l.timer,
+            f,
+            juice::timer_color(f, app.time),
+        );
     }
 
     // linha de comando
@@ -275,7 +322,10 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     let input = panel(" shell ", border);
     let inner = input.inner(l.input);
     frame.render_widget(input, l.input);
-    let mut spans = vec![bold("$ ", GREEN), span(visible_input(&g.input, inner), TEXT)];
+    let mut spans = vec![
+        bold("$ ", GREEN),
+        span(visible_input(&g.input, inner), TEXT),
+    ];
     if (app.time * 2.5).fract() < 0.6 {
         spans.push(span("▌", border));
     }
@@ -301,17 +351,30 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             Line::from(spans)
         }
         Feedback::Miss { answer, timeout } => Line::from(vec![
-            bold(if *timeout { "✗ tempo esgotado" } else { "✗ errou" }, RED),
+            bold(
+                if *timeout {
+                    "✗ tempo esgotado"
+                } else {
+                    "✗ errou"
+                },
+                RED,
+            ),
             span("  era: ", DIM),
             bold(*answer, YELLOW),
             span("  · digita ela pra seguir", DIM),
         ]),
-        Feedback::Retyped { lesson } => Line::from(vec![bold("✓ isso", GREEN), span(format!("   {lesson}"), DIM)]),
+        Feedback::Retyped { lesson } => Line::from(vec![
+            bold("✓ isso", GREEN),
+            span(format!("   {lesson}"), DIM),
+        ]),
     };
     frame.render_widget(Paragraph::new(feedback), l.feedback);
 
     let help = "Enter envia · Ctrl+U limpa · Ctrl+W apaga palavra · Esc menu";
-    frame.render_widget(Paragraph::new(Line::from(span(help, DIM)).centered()), l.footer);
+    frame.render_widget(
+        Paragraph::new(Line::from(span(help, DIM)).centered()),
+        l.footer,
+    );
 
     // banner de nível por cima de tudo
     if g.banner > 0.0 {
@@ -334,7 +397,11 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
 
 pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
     let word = if won { "ZEROU" } else { "GAME OVER" };
-    let scale = if bigtext::width(word, 2) + 6 <= area.width { 2 } else { 1 };
+    let scale = if bigtext::width(word, 2) + 6 <= area.width {
+        2
+    } else {
+        1
+    };
     let x = area.x + area.width.saturating_sub(bigtext::width(word, scale)) / 2;
     let y = area.y + (area.height / 2).saturating_sub(6);
     let t = app.time;
@@ -359,7 +426,12 @@ pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
         ])
         .centered(),
         Line::raw(""),
-        Line::from(if blink { bold("[ Enter ] de novo", YELLOW) } else { span("", BG) }).centered(),
+        Line::from(if blink {
+            bold("[ Enter ] de novo", YELLOW)
+        } else {
+            span("", BG)
+        })
+        .centered(),
         Line::from(span("Esc menu", DIM)).centered(),
     ];
     let rect = Rect {
@@ -397,9 +469,20 @@ mod tests {
         let area = Rect::new(0, 0, MIN_W, MIN_H);
         for (dx, dy) in [(0, 0), (-2, -1), (2, 1)] {
             let l = layout(area, dx, dy);
-            for r in [l.hud, l.challenge, l.files, l.timer, l.input, l.feedback, l.footer] {
+            for r in [
+                l.hud,
+                l.challenge,
+                l.files,
+                l.timer,
+                l.input,
+                l.feedback,
+                l.footer,
+            ] {
                 assert!(area.contains(r.as_position()), "{r:?} fora da tela");
-                assert!(r.right() <= area.right() && r.bottom() <= area.bottom(), "{r:?} vaza");
+                assert!(
+                    r.right() <= area.right() && r.bottom() <= area.bottom(),
+                    "{r:?} vaza"
+                );
             }
             assert!(l.challenge.height >= 6);
         }

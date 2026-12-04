@@ -40,10 +40,18 @@ pub enum Cue {
     /// Nível novo: mostra o banner (o desafio aparece quando ele some).
     LevelUp,
     /// Desafio novo na tela. `after_hit`: o anterior foi acertado de primeira.
-    Shown { after_hit: bool },
-    Hit { solved: usize, crit: bool, milestone: bool },
+    Shown {
+        after_hit: bool,
+    },
+    Hit {
+        solved: usize,
+        crit: bool,
+        milestone: bool,
+    },
     /// Errou ou o tempo acabou. `broke`: o combo que se perdeu.
-    Miss { broke: u32 },
+    Miss {
+        broke: u32,
+    },
     /// Errou de novo enquanto redigitava a resposta.
     WrongAgain,
     Retyped,
@@ -276,16 +284,29 @@ mod tests {
         let cues = g.start();
         assert_eq!(cues, vec![Cue::Started, Cue::LevelUp]);
         assert!(g.banner > 0.0);
-        assert!(answer(&mut g, "echo ola mundo").is_empty(), "não vale responder com o banner na tela");
+        assert!(
+            answer(&mut g, "echo ola mundo").is_empty(),
+            "não vale responder com o banner na tela"
+        );
         g.input.clear();
-        assert_eq!(g.tick(BANNER_SECS + 0.1), vec![Cue::Shown { after_hit: false }]);
+        assert_eq!(
+            g.tick(BANNER_SECS + 0.1),
+            vec![Cue::Shown { after_hit: false }]
+        );
     }
 
     #[test]
     fn fast_hit_is_crit_and_builds_combo() {
         let mut g = playing();
         let cues = answer(&mut g, "echo ola mundo");
-        assert_eq!(cues[0], Cue::Hit { solved: 0, crit: true, milestone: false });
+        assert_eq!(
+            cues[0],
+            Cue::Hit {
+                solved: 0,
+                crit: true,
+                milestone: false
+            }
+        );
         assert_eq!(cues[1], Cue::Shown { after_hit: true });
         assert_eq!(g.combo, 1);
         assert_eq!(g.index, 1);
