@@ -1,0 +1,70 @@
+# shellcombo — contexto
+
+Jogo de terminal pra treinar comandos de shell/bash com cara de arcade.
+Este arquivo é o resumo da conversa que deu origem ao projeto (03/12/2026).
+
+## A ideia
+
+- Um jogo pra treinar comandos do shell e do bash.
+- Sessões de palavras/comandos: `cat`, `grep`, `awk`, `echo` e por aí vai.
+- Você vai acertando e vai **combando**: o combo sobe a cada acerto seguido.
+- Tem que ser o mais "gaming" possível, dentro do próprio terminal.
+
+## Já existe algo assim?
+
+Existe coisa parecida, mas não essa mistura.
+
+**Aprender shell de verdade** (você roda comando pra avançar):
+
+- **OverTheWire Bandit** — o mais famoso; cada fase esconde a senha da próxima, achada com `cat`, `find`, `grep`, `sort`, `uniq`...
+- **GameShell** — jogo de missões que roda dentro do terminal, feito pra ensinar shell.
+- **Command Line Murders** — mistério de assassinato resolvido com `grep`, `head`, `tail`.
+- **Bashcrawl** — RPG de masmorra: salas são pastas, você anda com `cd`, `ls`, `cat`.
+- **Terminus** (MIT) — aventura de texto no navegador, bem básica.
+- **cmdchallenge.com** — desafios de uma linha, validados num container real.
+
+**Digitação com combo e velocidade** (Monkeytype, keybr): pegada arcade, mas são palavras
+soltas e não ensinam o que o comando faz.
+
+**O buraco:** ninguém junta as duas coisas. Aparece um desafio tipo
+*"mostra só as linhas com ERRO do log.txt"*, você digita `grep ERRO log.txt` rápido,
+acerta e o combo sobe. Fases liberando comandos: `echo` → `cat` → `grep` → `awk` → pipes `|`.
+Em PT-BR, menos ainda.
+
+## Stack escolhida: Rust + Ratatui + tachyonfx
+
+| Peça | Papel no jogo |
+|---|---|
+| **Ratatui** | desenha a tela a 60 fps sem piscar (só redesenha as células que mudaram) |
+| **tachyonfx** | efeitos tipo shader: glitch, dissolve, varredura, fade — a palavra "explode" no acerto |
+| **crossterm** | lê cada tecla na hora; funciona igual no Windows Terminal e no Linux (navi e nexus) |
+| **rodio** | som de verdade: acerto, combo, quebra de combo |
+
+- Sai um executável só, sem nada pra instalar.
+- Ponto fraco: Rust é o mais difícil de ler pra mexer na mão; no X230 a primeira compilação leva alguns minutos.
+
+**Plano B (mais simples):** Go + Bubble Tea + Lip Gloss + Harmonica (Charm) — visual bonito,
+animação de mola, código mais fácil; mas glitch e partícula têm que ser feitos na mão.
+
+**Descartado:** Python + Textual — ótimo pra painel e formulário, mas fica com cara de app, não de jogo.
+
+## Truques pra parecer jogo (valem em qualquer stack)
+
+- **Meio-bloco `▀▄`** — dobra a resolução vertical, dá pra fazer pixel art.
+- **Braille `⣿`** — cada caractere vira 8 "pixels"; partícula de explosão no combo.
+- **Screen shake** — no erro, a tela inteira treme 1–2 colunas por alguns quadros.
+- **Hit-stop** — no acerto crítico, congela ~50 ms e as cores piscam invertidas.
+- **Gradiente truecolor** — o combo vai de azul → roxo → vermelho conforme sobe.
+- **O terminal importa** — Windows Terminal no navi; kitty ou Alacritty no nexus; Nerd Font. No cmd antigo fica feio.
+
+Os desafios rodam num **sistema de arquivos falso embutido**, então o jogo funciona igual
+no Windows e no Gentoo, e treina o shell dentro do próprio shell.
+
+## Próximo passo
+
+Esqueleto em Rust:
+
+- [ ] tela de digitação
+- [ ] contador de combo
+- [ ] screen shake no erro
+- [ ] explosão de partículas no acerto
