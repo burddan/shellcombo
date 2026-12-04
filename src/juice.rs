@@ -242,7 +242,7 @@ impl Particles {
     /// Junta as partículas de cada célula num caractere braille. Só desenha em
     /// célula vazia e fora de `protect`: as partículas ficam por trás do texto
     /// e não atrapalham a leitura.
-    pub fn render(&self, buf: &mut Buffer, area: Rect, protect: Option<Rect>) {
+    pub fn render(&self, buf: &mut Buffer, area: Rect, protect: &[Rect]) {
         let (w, h) = (area.width as usize, area.height as usize);
         if w == 0 || h == 0 || self.list.is_empty() {
             return;
@@ -282,7 +282,7 @@ impl Particles {
             };
             let pos =
                 ratatui::layout::Position::new(area.x + (i % w) as u16, area.y + (i / w) as u16);
-            if protect.is_some_and(|r| r.contains(pos)) {
+            if protect.iter().any(|r| r.contains(pos)) {
                 continue;
             }
             let Some(cell) = buf.cell_mut(pos) else {
@@ -314,7 +314,7 @@ pub struct Floater {
     pub age: f32,
     pub life: f32,
     pub color: Rgb,
-    /// Quantas linhas sobe e quantas colunas anda de lado, na vida toda.
+    /// Quantas linhas sobe (negativo: cai) e quantas colunas anda de lado, na vida toda.
     pub rise: f32,
     pub drift: f32,
 }
@@ -345,7 +345,32 @@ impl Floaters {
         });
     }
 
-    /// Uma letra arrancada da linha: voa pro lado e pra cima.
+    /// Texto que pula no lugar, na mesma linha, e anda um pouco pro lado.
+    /// Vários seguidos fazem fila em vez de se cobrir. `max_x`: onde a linha acaba.
+    pub fn pop(&mut self, text: impl Into<String>, x: f32, y: f32, max_x: f32, color: Rgb) {
+        let text = text.into();
+        let width = text.chars().count() as f32;
+        let x = self
+            .list
+            .iter()
+            .filter(|f| f.age < 0.4 && f.rise == 0.0 && f.y == y)
+            .map(|f| f.x + f.drift + f.text.chars().count() as f32 + 2.0)
+            .fold(x, f32::max)
+            .min(max_x - width - 2.0)
+            .max(0.0);
+        self.list.push(Floater {
+            text,
+            x,
+            y,
+            age: 0.0,
+            life: 0.8,
+            color,
+            rise: 0.0,
+            drift: 2.0,
+        });
+    }
+
+    /// Uma letra arrancada da linha: voa pro lado e cai.
     pub fn debris(&mut self, ch: char, x: f32, y: f32, color: Rgb, rng: &mut Rng) {
         self.list.push(Floater {
             text: ch.to_string(),
@@ -354,7 +379,7 @@ impl Floaters {
             age: 0.0,
             life: rng.range(0.35, 0.6),
             color,
-            rise: rng.range(1.0, 2.6),
+            rise: -rng.range(1.0, 2.6),
             drift: rng.range(-4.0, 4.0),
         });
     }
@@ -379,6 +404,7 @@ impl Floaters {
     pub fn render(&self, buf: &mut Buffer, area: Rect) {
         for f in &self.list {
             let t = (f.age / f.life).clamp(0.0, 1.0);
+            // sai rápido e desacelera: a letra apagada deixa a linha na hora
             let ease = 1.0 - (1.0 - t) * (1.0 - t);
             let y = (f.y - f.rise * ease).round();
             if y < area.y as f32 || y >= area.bottom() as f32 {
@@ -472,7 +498,7 @@ mod tests {
             gravity: 0.0,
             color: WHITE,
         });
-        ps.render(&mut buf, area, Some(Rect::new(2, 1, 1, 1)));
+        ps.render(&mut buf, area, &[Rect::new(2, 1, 1, 1)]);
         assert_eq!(buf[(0, 0)].symbol(), "\u{2801}");
         assert_eq!(buf[(1, 0)].symbol(), "A", "texto não é coberto");
         assert_eq!(buf[(2, 1)].symbol(), " ", "área protegida fica limpa");

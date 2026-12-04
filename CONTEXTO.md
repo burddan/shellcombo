@@ -86,6 +86,7 @@ Refeito como jogo de digitação (04/12/2026):
 - [x] pontos por dificuldade, crítico, limpo, multiplicador
 - [x] painel de golpes que acende quando usa, letras apagadas voando, textos que pulam
 - [x] WPM, precisão, pausa, recorde salvo em disco
+- [x] shell no topo da tela e o alvo colado embaixo dele (04/12/2026): digitar olhando pra baixo era estranho. O retorno (+pontos, errou) fica na borda de baixo do shell, os textos que pulam aparecem na própria linha e as faíscas nunca caem na linha do shell nem na do alvo
 
 Do esqueleto ficaram: combo com cor, tremida no erro, partículas em braille, hit-stop
 no crítico, banner de nível, título com brasas e vitória com fogos.

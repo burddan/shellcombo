@@ -165,7 +165,7 @@ impl App {
         }
         let (dx, dy) = self.shake.offset(&mut self.rng);
         // o que está escrito na linha nunca fica coberto por partícula
-        let mut protect = None;
+        let mut protect = Vec::new();
         match self.game.screen {
             Screen::Title => ui::title(frame, area, self),
             Screen::Playing => {
@@ -173,19 +173,22 @@ impl App {
                 let line = &self.game.line;
                 self.view = ui::view_start(line.len(), line.cursor(), ui::input_room(&l));
                 ui::playing(frame, &l, self);
-                let inner = ui::panel_inner(l.input);
-                let shown = (line.len().max(line.cursor() + 1) - self.view) as u16;
-                protect = Some(Rect {
-                    width: (2 + shown).min(inner.width),
-                    height: 1,
-                    ..inner
-                });
+                // a linha do shell e a do alvo ficam sempre limpas: é onde o olho está
+                let target = ui::panel_inner(l.target);
+                protect = vec![
+                    ui::panel_inner(l.input),
+                    Rect {
+                        y: l.target.y,
+                        height: target.height.min(2) + 1,
+                        ..l.target
+                    },
+                ];
             }
             Screen::GameOver => ui::end_screen(frame, area, self, false),
             Screen::Won => ui::end_screen(frame, area, self, true),
         }
         self.effects.process_effects(dt, frame.buffer_mut(), area);
-        self.particles.render(frame.buffer_mut(), area, protect);
+        self.particles.render(frame.buffer_mut(), area, &protect);
         self.floaters.render(frame.buffer_mut(), area);
         if self.freeze > 0.0 {
             frame
@@ -263,6 +266,8 @@ impl App {
     fn handle(&mut self, cues: Vec<Cue>) {
         use Interpolation::*;
         let l = ui::layout(self.size, 0, 0);
+        // onde o texto que pula pode nascer sem cobrir letra (nem as que estão caindo)
+        let mut free_after = self.game.line.len();
         for cue in cues {
             match cue {
                 Cue::Started => self.effects.add_unique_effect(
@@ -286,7 +291,8 @@ impl App {
                 }
                 Cue::Shown { after_hit } => self.shown(&l, after_hit),
                 Cue::Typed { change, ok } => {
-                    let (x, y) = ui::char_cell(&l, self.view, change.from);
+                    // a faísca sai da letra do alvo, logo embaixo do shell
+                    let (x, y) = ui::target_cell(&l, change.from);
                     if ok {
                         let c = juice::combo_color(self.game.combo, self.time);
                         self.burst(x, y, 4, 30.0, &[c, c.lerp(WHITE, 0.4)]);
@@ -310,16 +316,20 @@ impl App {
                 } => {
                     self.bind_flash[bind.index()] = self.time;
                     self.line_fx(&l, &change, CYAN);
+                    if let Some((at, text)) = &change.removed {
+                        free_after = free_after.max(at + text.chars().count());
+                    }
                     if credited {
                         let c = juice::combo_color(self.game.combo, self.time);
-                        self.combo_pop(&l, &format!("{}!", bind.label().to_uppercase()), c);
+                        let text = format!("{}!", bind.label().to_uppercase());
+                        self.combo_pop(&l, free_after, &text, c);
                     }
                     if milestone {
                         self.milestone(&l);
                     }
                 }
                 Cue::Fixed { milestone, .. } => {
-                    self.combo_pop(&l, "CONSERTOU!", GREEN);
+                    self.combo_pop(&l, free_after, "CONSERTOU!", GREEN);
                     if milestone {
                         self.milestone(&l);
                     }
@@ -338,15 +348,16 @@ impl App {
                         hit: true,
                     });
                     self.shatter_target(&l, ch.target, &[GREEN, GREEN, WHITE]);
-                    let end = ch.target.chars().count().min(ui::input_room(&l));
-                    let (x, y) = ui::char_cell(&l, 0, end);
+                    let len = ch.target.chars().count();
+                    let (x, y) = ui::target_cell(&l, len);
                     let c = juice::combo_color(self.game.combo, self.time);
                     let (count, speed) = if crit { (110, 120.0) } else { (50, 80.0) };
                     self.burst(x, y, count, speed, &[c, c.lerp(WHITE, 0.5), YELLOW]);
-                    self.floaters.spawn(
-                        format!("+{}", ui::thousands(points)),
-                        x + 1.0,
-                        l.input.y as f32,
+                    let after = len.max(self.game.line.len()).min(ui::input_room(&l));
+                    self.pop(
+                        &l,
+                        after,
+                        &format!("+{}", ui::thousands(points)),
                         if crit { YELLOW } else { c },
                     );
                     self.effects.add_unique_effect(
@@ -456,7 +467,7 @@ impl App {
                 fx::fade_from(BG.color(), GREEN.color(), (380, QuadOut))
                     .with_area(ui::char_span(l, self.view, a, b)),
             );
-            let (x, y) = ui::char_cell(l, self.view, b);
+            let (x, y) = ui::target_cell(l, b);
             self.burst(x, y, 12, 40.0, &[GREEN, YELLOW]);
         } else if change.from != change.to {
             // rastro de onde o cursor saiu até onde chegou
@@ -470,17 +481,22 @@ impl App {
     }
 
     /// Texto grande pulando da linha + o número do combo piscando.
-    fn combo_pop(&mut self, l: &ui::PlayLayout, text: &str, color: Rgb) {
-        let (x, _) = ui::char_cell(l, self.view, self.game.line.cursor());
-        let room = (l.input.right() as f32 - text.chars().count() as f32 - 1.0).max(0.0);
-        self.floaters
-            .spawn(text, x.min(room), l.input.y as f32, color);
+    fn combo_pop(&mut self, l: &ui::PlayLayout, after: usize, text: &str, color: Rgb) {
+        self.pop(l, after, text, color);
         self.effects.add_unique_effect(
             "combo",
             fx::fade_from_fg(WHITE.color(), (300, Interpolation::QuadOut)).with_area(l.combo),
         );
         let (cx, cy) = (l.combo.x as f32 + 10.0, l.combo.y as f32 + 2.0);
         self.burst(cx, cy, 24, 70.0, &[color, WHITE]);
+    }
+
+    /// Texto pulando na linha do shell, logo depois da letra `after`.
+    fn pop(&mut self, l: &ui::PlayLayout, after: usize, text: &str, color: Rgb) {
+        let inner = ui::panel_inner(l.input);
+        let (x, y) = ui::char_cell(l, self.view, after);
+        self.floaters
+            .pop(text, x + 2.0, y, inner.right() as f32, color);
     }
 
     fn milestone(&mut self, l: &ui::PlayLayout) {
@@ -530,7 +546,7 @@ impl App {
             if ch == ' ' {
                 continue;
             }
-            let (col, row) = ((i % width) as f32, (i / width) as f32 + 2.0);
+            let (col, row) = ((i % width) as f32, (i / width) as f32);
             let color = colors[self.rng.next_u64() as usize % colors.len()];
             let p = Particle {
                 x: (inner.x as f32 + col) * 2.0 + 1.0,

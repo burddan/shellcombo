@@ -33,11 +33,12 @@ pub struct PlayLayout {
     pub moves: Rect,
     pub timer: Rect,
     pub input: Rect,
-    pub feedback: Rect,
     pub footer: Rect,
 }
 
 /// Layout da partida. (dx, dy) é a tremida: tudo anda junto dentro de uma margem.
+/// O shell fica no topo, como num terminal de verdade, e o alvo logo embaixo
+/// dele: o olho não precisa ficar subindo e descendo.
 pub fn layout(area: Rect, dx: i16, dy: i16) -> PlayLayout {
     let inner = Rect {
         x: (area.x as i16 + 2 + dx).max(0) as u16,
@@ -45,12 +46,11 @@ pub fn layout(area: Rect, dx: i16, dy: i16) -> PlayLayout {
         width: area.width.saturating_sub(4),
         height: area.height.saturating_sub(2),
     };
-    let [hud, mid, timer, input, feedback, footer] = Layout::vertical([
-        Constraint::Length(7),
-        Constraint::Min(6),
-        Constraint::Length(1),
+    let [input, timer, mid, hud, footer] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(1),
+        Constraint::Min(6),
+        Constraint::Length(7),
         Constraint::Length(1),
     ])
     .areas(inner);
@@ -66,7 +66,6 @@ pub fn layout(area: Rect, dx: i16, dy: i16) -> PlayLayout {
         moves,
         timer,
         input,
-        feedback,
         footer,
     }
 }
@@ -108,6 +107,16 @@ pub fn char_cell(l: &PlayLayout, view: usize, i: usize) -> (f32, f32) {
     let inner = panel_inner(l.input);
     let col = i.saturating_sub(view) as u16;
     ((inner.x + 2 + col) as f32, inner.y as f32)
+}
+
+/// Célula da letra `i` do alvo (primeira linha do painel; quebra aproximada).
+pub fn target_cell(l: &PlayLayout, i: usize) -> (f32, f32) {
+    let inner = panel_inner(l.target);
+    let w = inner.width.max(1) as usize;
+    (
+        (inner.x as usize + i % w) as f32,
+        (inner.y as usize + i / w) as f32,
+    )
 }
 
 /// Faixa de células da linha entre as letras `a` e `b` (pra efeito).
@@ -340,10 +349,29 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     ];
     frame.render_widget(Paragraph::new(stats), l.stats);
 
-    // alvo
+    // alvo, colado embaixo do shell: o texto vem logo na primeira linha
     let number = (g.index + 1).min(g.run.len());
+    let kind = if g.banner > 0.0 {
+        Line::from(span(format!(" comando {number}/{} ", g.run.len()), DIM))
+    } else if edit {
+        Line::from(vec![
+            bold(" ✎ EDITA ", YELLOW),
+            span(
+                format!("deixa a linha assim · {number}/{} ", g.run.len()),
+                DIM,
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            bold(" ▸ DIGITA ", CYAN),
+            span(format!("{number}/{} ", g.run.len()), DIM),
+        ])
+    };
     frame.render_widget(
-        panel(format!(" comando {number}/{} ", g.run.len()), BORDER),
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(BORDER.color()))
+            .title(kind),
         l.target,
     );
     let target_inner = panel_inner(l.target);
@@ -352,21 +380,12 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         match &app.outgoing {
             // o que acabou de sair fica um instante na tela enquanto se desfaz
             Some(out) => {
-                lines.push(Line::raw(""));
-                lines.push(Line::raw(""));
                 let c = if out.hit { GREEN } else { RED };
                 lines.push(Line::from(bold(out.ch.target, c)));
             }
             None => {
-                lines.push(Line::from(if edit {
-                    vec![bold("✎ EDITA", YELLOW), span("  deixa a linha assim:", DIM)]
-                } else {
-                    vec![bold("▸ DIGITA", CYAN)]
-                }));
-                lines.push(Line::raw(""));
                 lines.push(target_line(&current, g.line.chars(), edit));
                 if edit {
-                    lines.push(Line::raw(""));
                     lines.push(recipe_line(&current, &g.credited));
                 }
             }
@@ -404,14 +423,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         );
     }
 
-    // linha de comando
-    let border = if g.combo == 0 { GREEN } else { combo };
-    let input = panel(" shell ", border);
-    let inner = input.inner(l.input);
-    frame.render_widget(input, l.input);
-    draw_line(frame.buffer_mut(), inner, app, border);
-
-    // o que aconteceu
+    // o que aconteceu: vai na borda de baixo do shell, perto do olho
     let feedback = match &g.feedback {
         Feedback::None => Line::from(span(
             "digita e dá Enter · os atalhos do bash valem combo",
@@ -448,7 +460,17 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             bold(*target, YELLOW),
         ]),
     };
-    frame.render_widget(Paragraph::new(feedback), l.feedback);
+
+    let mut feedback = feedback;
+    feedback.spans.insert(0, Span::raw(" "));
+    feedback.spans.push(Span::raw(" "));
+
+    // linha de comando, no topo
+    let border = if g.combo == 0 { GREEN } else { combo };
+    let input = panel(" shell ", border).title_bottom(feedback);
+    let inner = input.inner(l.input);
+    frame.render_widget(input, l.input);
+    draw_line(frame.buffer_mut(), inner, app, border);
 
     let help = "Enter roda · Esc pausa · Ctrl+C sai";
     frame.render_widget(
@@ -680,9 +702,7 @@ mod tests {
         let area = Rect::new(0, 0, MIN_W, MIN_H);
         for (dx, dy) in [(0, 0), (-2, -1), (2, 1)] {
             let l = layout(area, dx, dy);
-            for r in [
-                l.hud, l.target, l.moves, l.timer, l.input, l.feedback, l.footer,
-            ] {
+            for r in [l.hud, l.target, l.moves, l.timer, l.input, l.footer] {
                 assert!(area.contains(r.as_position()), "{r:?} fora da tela");
                 assert!(
                     r.right() <= area.right() && r.bottom() <= area.bottom(),
@@ -690,6 +710,7 @@ mod tests {
                 );
             }
             assert!(l.target.height >= 6);
+            assert!(l.input.y < l.target.y, "shell fica em cima do alvo");
             assert!(input_room(&l) >= 50, "comando longo cabe na linha");
         }
     }
