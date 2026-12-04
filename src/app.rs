@@ -13,7 +13,7 @@ use tachyonfx::{Duration, EffectManager, Interpolation, Motion, fx};
 
 use crate::{
     editor::{Bind, Change, Op},
-    game::{Cue, Game, Input, Screen},
+    game::{Cue, Game, Input, SPEEDS, Screen},
     juice::{
         self, BG, Burst, CYAN, DIM, Floaters, GREEN, MAGENTA, ORANGE, Particle, Particles, RED,
         Rgb, Rng, Shake, TEXT, WHITE, YELLOW,
@@ -50,6 +50,8 @@ pub struct App {
     pub bind_flash: [f32; Bind::ALL.len()],
     /// Primeira letra visível da linha no último quadro.
     pub view: usize,
+    /// Quando a velocidade mudou (pra piscar o nome).
+    pub speed_flash: f32,
     pub quit: bool,
     spawn_timer: f32,
 }
@@ -99,7 +101,14 @@ impl App {
             ),
         );
         Self {
-            game: Game::new(Rng::seeded(), record::load()),
+            game: {
+                let mut g = Game::new(Rng::seeded(), record::load());
+                let saved = record::load_speed();
+                if let Some(i) = SPEEDS.iter().position(|s| Some(s.0) == saved.as_deref()) {
+                    g.speed = i;
+                }
+                g
+            },
             effects,
             particles: Particles::default(),
             floaters: Floaters::default(),
@@ -112,6 +121,7 @@ impl App {
             outgoing: None,
             bind_flash: [-10.0; Bind::ALL.len()],
             view: 0,
+            speed_flash: -10.0,
             quit: false,
             spawn_timer: 0.0,
         }
@@ -207,6 +217,8 @@ impl App {
             Screen::Title => match key.code {
                 KeyCode::Enter => self.start(),
                 KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
+                KeyCode::Left | KeyCode::Char('h' | '-') => self.change_speed(-1),
+                KeyCode::Right | KeyCode::Char('l' | '+' | '=') => self.change_speed(1),
                 _ => {}
             },
             Screen::GameOver | Screen::Won => match key.code {
@@ -217,6 +229,8 @@ impl App {
             Screen::Playing if self.game.paused => match key.code {
                 KeyCode::Esc | KeyCode::Enter => self.game.toggle_pause(),
                 KeyCode::Char('q') => self.back_to_title(),
+                KeyCode::Left | KeyCode::Char('h' | '-') => self.change_speed(-1),
+                KeyCode::Right | KeyCode::Char('l' | '+' | '=') => self.change_speed(1),
                 _ => {}
             },
             Screen::Playing => match key.code {
@@ -239,6 +253,14 @@ impl App {
                     }
                 }
             },
+        }
+    }
+
+    /// ← → no título e na pausa. Fica salvo pra próxima vez.
+    fn change_speed(&mut self, delta: i32) {
+        if self.game.change_speed(delta) {
+            record::save_speed(self.game.speed_name());
+            self.speed_flash = self.time;
         }
     }
 

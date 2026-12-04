@@ -190,6 +190,22 @@ pub fn too_small(frame: &mut Frame, area: Rect) {
     );
 }
 
+/// `velocidade  ◀ normal ▶`, com a cor da velocidade; pisca quando muda.
+fn speed_line(app: &App, label: &'static str) -> Line<'static> {
+    let g = &app.game;
+    let colors = [GREEN, CYAN, TEXT, YELLOW, RED];
+    let flash = (1.0 - (app.time - app.speed_flash) / 0.4).clamp(0.0, 1.0);
+    let c = colors[g.speed.min(colors.len() - 1)].lerp(WHITE, flash);
+    let arrow = |on: bool, s: &'static str| span(s, if on { TEXT } else { TRACK });
+    Line::from(vec![
+        span(label, DIM),
+        arrow(g.speed > 0, "◀ "),
+        bold(g.speed_name(), c),
+        arrow(g.speed + 1 < game::SPEEDS.len(), " ▶"),
+        span("  (← →)", DIM),
+    ])
+}
+
 pub fn title(frame: &mut Frame, area: Rect, app: &App) {
     let word = "SHELLCOMBO";
     let scale = if bigtext::width(word, 2) + 6 <= area.width {
@@ -230,6 +246,8 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         })
         .centered(),
         Line::raw(""),
+        speed_line(app, "velocidade  ").centered(),
+        Line::raw(""),
         Line::from(if blink {
             bold("[ Enter ] começar", YELLOW)
         } else {
@@ -242,7 +260,7 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         x: area.x,
         y: y + bigtext::HEIGHT + 2,
         width: area.width,
-        height: 7,
+        height: 9,
     }
     .intersection(area);
     frame.render_widget(Paragraph::new(lines), rect);
@@ -344,7 +362,9 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         ]),
         Line::from(vec![
             span("RECORDE  ", DIM),
-            span(thousands(g.record.max(g.score)), TEXT),
+            span(pad(thousands(g.record.max(g.score)), 9), TEXT),
+            span("VEL  ", DIM),
+            span(g.speed_name(), TEXT),
         ]),
     ];
     frame.render_widget(Paragraph::new(stats), l.stats);
@@ -500,7 +520,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     }
 
     if g.paused {
-        let r = centered(l.target.union(l.moves), 40, 6);
+        let r = centered(l.target.union(l.moves), 40, 8);
         frame.render_widget(Clear, r);
         let block = Block::bordered()
             .border_type(BorderType::Thick)
@@ -510,6 +530,8 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         frame.render_widget(block, r);
         let lines = vec![
             Line::from(bold("PAUSA", CYAN)).centered(),
+            Line::raw(""),
+            speed_line(app, "").centered(),
             Line::raw(""),
             Line::from(span("Enter ou Esc volta", TEXT)).centered(),
             Line::from(span("q sai pro menu", DIM)).centered(),

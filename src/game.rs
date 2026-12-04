@@ -19,6 +19,17 @@ const BIND_POINTS: f32 = 40.0;
 /// Errou a letra e consertou com Ctrl+W, Alt+Backspace ou Ctrl+U.
 const FIX_POINTS: f32 = 60.0;
 
+/// Velocidades: nome, quanto multiplica o tempo de cada comando e quanto
+/// multiplica os pontos (mais rápido vale mais, pro recorde ser justo).
+pub const SPEEDS: [(&str, f32, f32); 5] = [
+    ("tartaruga", 2.0, 0.5),
+    ("lento", 1.5, 0.75),
+    ("normal", 1.0, 1.0),
+    ("rápido", 0.75, 1.25),
+    ("insano", 0.55, 1.5),
+];
+pub const DEFAULT_SPEED: usize = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Title,
@@ -130,6 +141,8 @@ pub struct Game {
     pub active: f32,
     pub record: u64,
     pub new_record: bool,
+    /// Índice em `SPEEDS`.
+    pub speed: usize,
     rng: Rng,
 }
 
@@ -180,6 +193,7 @@ impl Game {
             active: 0.0,
             record,
             new_record: false,
+            speed: DEFAULT_SPEED,
             rng,
         }
     }
@@ -196,8 +210,34 @@ impl Game {
         1 + self.combo / 5
     }
 
+    /// Segundos pro comando atual, já com a velocidade.
+    pub fn time_limit(&self) -> f32 {
+        self.current().time_limit() * SPEEDS[self.speed].1
+    }
+
     pub fn time_frac(&self) -> f32 {
-        (self.time_left / self.current().time_limit()).clamp(0.0, 1.0)
+        (self.time_left / self.time_limit()).clamp(0.0, 1.0)
+    }
+
+    pub fn speed_name(&self) -> &'static str {
+        SPEEDS[self.speed].0
+    }
+
+    fn speed_bonus(&self) -> f32 {
+        SPEEDS[self.speed].2
+    }
+
+    /// Muda a velocidade `delta` passos. No meio de um comando, o tempo que
+    /// sobra muda na mesma proporção. Devolve se mudou.
+    pub fn change_speed(&mut self, delta: i32) -> bool {
+        let last = SPEEDS.len() as i32 - 1;
+        let new = (self.speed as i32 + delta).clamp(0, last) as usize;
+        if new == self.speed {
+            return false;
+        }
+        self.time_left *= SPEEDS[new].1 / SPEEDS[self.speed].1;
+        self.speed = new;
+        true
     }
 
     /// Palavras por minuto (5 letras = 1 palavra), só com letra certa.
@@ -220,6 +260,7 @@ impl Game {
         let rng = Rng::from_seed(self.rng.next_u64());
         *self = Self {
             screen: Screen::Playing,
+            speed: self.speed,
             ..Self::new(rng, self.record)
         };
         let mut cues = vec![Cue::Started];
@@ -239,7 +280,7 @@ impl Game {
         self.credited.clear();
         self.clean = true;
         self.fixed = false;
-        self.time_left = ch.time_limit();
+        self.time_left = self.time_limit();
         if prev_level != Some(ch.level) {
             // passar de nível devolve uma vida
             let life = prev_level.is_some() && self.lives < MAX_LIVES;
@@ -333,7 +374,8 @@ impl Game {
         if credited {
             self.credited.push(bind);
             milestone = self.bump(1);
-            self.score += (BIND_POINTS * self.multiplier() as f32).round() as u64;
+            self.score +=
+                (BIND_POINTS * self.multiplier() as f32 * self.speed_bonus()).round() as u64;
         }
         cues.push(Cue::Bind {
             bind,
@@ -346,7 +388,8 @@ impl Game {
         if fixer && ch.edit.is_none() && !self.fixed && !was_on_track && self.on_track() {
             self.fixed = true;
             let milestone = self.bump(1);
-            self.score += (FIX_POINTS * self.multiplier() as f32).round() as u64;
+            self.score +=
+                (FIX_POINTS * self.multiplier() as f32 * self.speed_bonus()).round() as u64;
             cues.push(Cue::Fixed { bind, milestone });
         }
     }
@@ -367,7 +410,8 @@ impl Game {
         let frac = self.time_frac();
         let crit = frac >= CRIT_FRAC;
         let clean = self.clean;
-        let mut points = ch.base_points() * (1.0 + frac) * self.multiplier() as f32;
+        let mut points =
+            ch.base_points() * (1.0 + frac) * self.multiplier() as f32 * self.speed_bonus();
         if crit {
             points *= CRIT_BONUS;
         }
@@ -611,7 +655,7 @@ mod tests {
     fn timeout_is_a_miss() {
         let mut g = with(vec![typing(0, "ls"), typing(0, "pwd")]);
         type_str(&mut g, "l");
-        let cues = g.tick(g.current().time_limit() + 0.1);
+        let cues = g.tick(g.time_limit() + 0.1);
         assert!(matches!(
             cues[0],
             Cue::Miss {
@@ -674,6 +718,39 @@ mod tests {
         g.toggle_pause();
         g.tick(0.5);
         assert!(g.time_left < t);
+    }
+
+    #[test]
+    fn speed_changes_time_and_points() {
+        let mut g = with(vec![typing(0, "ls"), typing(0, "pwd")]);
+        let normal = g.time_limit();
+        assert_eq!(g.speed_name(), "normal");
+        assert!(g.change_speed(1));
+        assert!(g.time_limit() < normal);
+        // no meio do comando, o tempo que sobra acompanha
+        assert!((g.time_left - g.time_limit()).abs() < 1e-4);
+        assert!(g.change_speed(10));
+        assert_eq!(g.speed_name(), "insano");
+        assert!(!g.change_speed(1), "não passa do último");
+        type_str(&mut g, "ls");
+        let fast = match g.press(Input::Enter)[0] {
+            Cue::Hit { points, .. } => points,
+            ref c => panic!("{c:?}"),
+        };
+        g.change_speed(-10);
+        assert_eq!(g.speed_name(), "tartaruga");
+        assert!(g.time_limit() > normal * 1.9);
+        g.time_left = g.time_limit();
+        g.combo = 0;
+        type_str(&mut g, "pwd");
+        let slow = match g.press(Input::Enter)[0] {
+            Cue::Hit { points, .. } => points,
+            ref c => panic!("{c:?}"),
+        };
+        assert!(fast > slow * 2, "rápido vale mais: {fast} vs {slow}");
+        // a velocidade escolhida passa pra próxima partida
+        g.start();
+        assert_eq!(g.speed_name(), "tartaruga");
     }
 
     #[test]

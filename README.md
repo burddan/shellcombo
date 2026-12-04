@@ -55,10 +55,27 @@ Ctrl+L limpa a tela (só o efeito).
 - **Errou o Enter ou o tempo acabou:** perde uma vida, o combo zera e vem o próximo comando.
 - O recorde fica em `~/.local/share/shellcombo/recorde`.
 
+## Velocidade
+
+Na tela de título ou na pausa (Esc), **← →** muda a velocidade. Ela muda o tempo de
+cada comando e vale pra próxima partida também (fica salva em
+`~/.local/share/shellcombo/velocidade`).
+
+| velocidade | tempo | pontos |
+|---|---|---|
+| tartaruga | ×2 | ×0.5 |
+| lento | ×1.5 | ×0.75 |
+| normal | ×1 | ×1 |
+| rápido | ×0.75 | ×1.25 |
+| insano | ×0.55 | ×1.5 |
+
+Mais rápido vale mais ponto, pro recorde continuar justo. Mudar no meio da partida
+ajusta o tempo que sobra do comando na mesma proporção.
+
 | tecla | fora dos golpes |
 |---|---|
 | Enter | roda o comando |
-| Esc | pausa (na pausa, `q` volta pro menu) |
+| Esc | pausa (na pausa, `q` volta pro menu e ← → muda a velocidade) |
 | Ctrl+C | sai |
 
 ## Código
@@ -73,7 +90,7 @@ Ctrl+L limpa a tela (só o efeito).
 | `src/ui.rs` | desenho das telas |
 | `src/juice.rs` | cores, partículas em braille, textos que pulam, tremida de tela |
 | `src/bigtext.rs` | fonte grande de blocos |
-| `src/record.rs` | recorde em disco |
+| `src/record.rs` | recorde e velocidade em disco |
 
 Pra criar um comando novo, adicione em `commands` do nível em `src/levels.rs`. Pra criar
 uma edição, adicione um `ed(início, alvo, receita)` em `edits`: `‸` no início marca o
