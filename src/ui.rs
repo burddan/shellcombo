@@ -193,7 +193,7 @@ pub fn too_small(frame: &mut Frame, area: Rect) {
 /// `velocidade  ◀ normal ▶`, com a cor da velocidade; pisca quando muda.
 fn speed_line(app: &App, label: &'static str) -> Line<'static> {
     let g = &app.game;
-    let colors = [GREEN, CYAN, TEXT, YELLOW, RED];
+    let colors = [MAGENTA, GREEN, CYAN, TEXT, YELLOW, RED];
     let flash = (1.0 - (app.time - app.speed_flash) / 0.4).clamp(0.0, 1.0);
     let c = colors[g.speed.min(colors.len() - 1)].lerp(WHITE, flash);
     let arrow = |on: bool, s: &'static str| span(s, if on { TEXT } else { TRACK });
@@ -433,6 +433,10 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     // tempo
     if g.banner > 0.0 || g.paused {
         timer_bar(frame.buffer_mut(), l.timer, 1.0, DIM);
+    } else if !g.timed() {
+        timer_bar(frame.buffer_mut(), l.timer, 1.0, TRACK);
+        let label = Line::from(span(" ∞ sem tempo ", DIM)).centered();
+        frame.render_widget(Paragraph::new(label), l.timer);
     } else {
         let f = g.time_frac();
         timer_bar(

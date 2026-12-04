@@ -69,11 +69,15 @@ cada comando e vale pra próxima partida também (fica salva em
 
 | velocidade | tempo | pontos |
 |---|---|---|
+| sem tempo | o relógio não corre | ×0.25 |
 | tartaruga | ×2 | ×0.5 |
 | lento | ×1.5 | ×0.75 |
 | normal | ×1 | ×1 |
 | rápido | ×0.75 | ×1.25 |
 | insano | ×0.55 | ×1.5 |
+
+No **sem tempo** ninguém perde por tempo esgotado: só Enter errado tira vida. Também
+não tem bônus de rapidez nem crítico.
 
 Mais rápido vale mais ponto, pro recorde continuar justo. Mudar no meio da partida
 ajusta o tempo que sobra do comando na mesma proporção.

@@ -104,7 +104,7 @@ impl App {
             game: {
                 let mut g = Game::new(Rng::seeded(), record::load());
                 let saved = record::load_speed();
-                if let Some(i) = SPEEDS.iter().position(|s| Some(s.0) == saved.as_deref()) {
+                if let Some(i) = SPEEDS.iter().position(|s| Some(s.name) == saved.as_deref()) {
                     g.speed = i;
                 }
                 g

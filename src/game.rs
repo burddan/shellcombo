@@ -19,16 +19,29 @@ const BIND_POINTS: f32 = 40.0;
 /// Errou a letra e consertou com Ctrl+W, Alt+Backspace ou Ctrl+U.
 const FIX_POINTS: f32 = 60.0;
 
-/// Velocidades: nome, quanto multiplica o tempo de cada comando e quanto
-/// multiplica os pontos (mais rápido vale mais, pro recorde ser justo).
-pub const SPEEDS: [(&str, f32, f32); 5] = [
-    ("tartaruga", 2.0, 0.5),
-    ("lento", 1.5, 0.75),
-    ("normal", 1.0, 1.0),
-    ("rápido", 0.75, 1.25),
-    ("insano", 0.55, 1.5),
+/// Uma velocidade: quanto multiplica o tempo de cada comando (`None`: o
+/// relógio não corre e ninguém perde por tempo) e quanto multiplica os pontos
+/// (mais rápido vale mais, pro recorde ser justo).
+#[derive(Clone, Copy, Debug)]
+pub struct Speed {
+    pub name: &'static str,
+    pub time: Option<f32>,
+    pub points: f32,
+}
+
+const fn speed(name: &'static str, time: Option<f32>, points: f32) -> Speed {
+    Speed { name, time, points }
+}
+
+pub const SPEEDS: [Speed; 6] = [
+    speed("sem tempo", None, 0.25),
+    speed("tartaruga", Some(2.0), 0.5),
+    speed("lento", Some(1.5), 0.75),
+    speed("normal", Some(1.0), 1.0),
+    speed("rápido", Some(0.75), 1.25),
+    speed("insano", Some(0.55), 1.5),
 ];
-pub const DEFAULT_SPEED: usize = 2;
+pub const DEFAULT_SPEED: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -212,7 +225,12 @@ impl Game {
 
     /// Segundos pro comando atual, já com a velocidade.
     pub fn time_limit(&self) -> f32 {
-        self.current().time_limit() * SPEEDS[self.speed].1
+        self.current().time_limit() * SPEEDS[self.speed].time.unwrap_or(1.0)
+    }
+
+    /// O relógio corre? Na velocidade "sem tempo", não.
+    pub fn timed(&self) -> bool {
+        SPEEDS[self.speed].time.is_some()
     }
 
     pub fn time_frac(&self) -> f32 {
@@ -220,11 +238,11 @@ impl Game {
     }
 
     pub fn speed_name(&self) -> &'static str {
-        SPEEDS[self.speed].0
+        SPEEDS[self.speed].name
     }
 
     fn speed_bonus(&self) -> f32 {
-        SPEEDS[self.speed].2
+        SPEEDS[self.speed].points
     }
 
     /// Muda a velocidade `delta` passos. No meio de um comando, o tempo que
@@ -235,8 +253,14 @@ impl Game {
         if new == self.speed {
             return false;
         }
-        self.time_left *= SPEEDS[new].1 / SPEEDS[self.speed].1;
+        let (old_time, new_time) = (SPEEDS[self.speed].time, SPEEDS[new].time);
         self.speed = new;
+        match (old_time, new_time) {
+            (Some(a), Some(b)) => self.time_left *= b / a,
+            // o relógio volta a correr: começa cheio
+            (None, Some(_)) => self.time_left = self.time_limit(),
+            _ => {}
+        }
         true
     }
 
@@ -407,8 +431,9 @@ impl Game {
         }
         self.hits += 1;
         let milestone = self.bump(1);
-        let frac = self.time_frac();
-        let crit = frac >= CRIT_FRAC;
+        // sem relógio não tem bônus de rapidez nem crítico
+        let frac = if self.timed() { self.time_frac() } else { 0.0 };
+        let crit = self.timed() && frac >= CRIT_FRAC;
         let clean = self.clean;
         let mut points =
             ch.base_points() * (1.0 + frac) * self.multiplier() as f32 * self.speed_bonus();
@@ -470,6 +495,9 @@ impl Game {
             return cues;
         }
         self.active += dt;
+        if !self.timed() {
+            return cues;
+        }
         self.time_left -= dt;
         if self.time_left <= 0.0 {
             self.time_left = 0.0;
@@ -738,6 +766,7 @@ mod tests {
             ref c => panic!("{c:?}"),
         };
         g.change_speed(-10);
+        g.change_speed(1);
         assert_eq!(g.speed_name(), "tartaruga");
         assert!(g.time_limit() > normal * 1.9);
         g.time_left = g.time_limit();
@@ -751,6 +780,28 @@ mod tests {
         // a velocidade escolhida passa pra próxima partida
         g.start();
         assert_eq!(g.speed_name(), "tartaruga");
+    }
+
+    #[test]
+    fn no_time_never_times_out() {
+        let mut g = with(vec![typing(0, "ls"), typing(0, "pwd"), typing(0, "cd")]);
+        g.change_speed(-10);
+        assert_eq!(g.speed_name(), "sem tempo");
+        assert!(!g.timed());
+        assert!(g.tick(10_000.0).is_empty(), "o relógio não corre");
+        assert_eq!(g.lives, MAX_LIVES);
+        type_str(&mut g, "ls");
+        let cues = g.press(Input::Enter);
+        assert!(matches!(cues[0], Cue::Hit { crit: false, .. }), "{cues:?}");
+        // Enter errado ainda custa vida
+        type_str(&mut g, "x");
+        g.press(Input::Enter);
+        assert_eq!(g.lives, MAX_LIVES - 1);
+        // voltando pro relógio, o comando começa com o tempo cheio
+        g.tick(500.0);
+        g.change_speed(1);
+        assert!(g.timed());
+        assert!((g.time_left - g.time_limit()).abs() < 1e-4);
     }
 
     #[test]
