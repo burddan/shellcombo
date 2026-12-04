@@ -103,6 +103,10 @@ impl Rng {
         Self(nanos | 1)
     }
 
+    pub fn from_seed(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
     pub fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x << 13;
@@ -302,9 +306,124 @@ impl Particles {
     }
 }
 
+/// Texto que pula na tela ("CTRL+A!", "+340"), sobe um pouco e some.
+pub struct Floater {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub age: f32,
+    pub life: f32,
+    pub color: Rgb,
+    /// Quantas linhas sobe e quantas colunas anda de lado, na vida toda.
+    pub rise: f32,
+    pub drift: f32,
+}
+
+#[derive(Default)]
+pub struct Floaters {
+    list: Vec<Floater>,
+}
+
+impl Floaters {
+    /// Solta um texto com o começo em (x, y), em células. Se já tem outro
+    /// nascendo ali, empilha em cima pra não sobrepor.
+    pub fn spawn(&mut self, text: impl Into<String>, x: f32, y: f32, color: Rgb) {
+        let young = self
+            .list
+            .iter()
+            .filter(|f| f.age < 0.25 && f.drift == 0.0)
+            .count() as f32;
+        self.list.push(Floater {
+            text: text.into(),
+            x,
+            y: y - young,
+            age: 0.0,
+            life: 0.85,
+            color,
+            rise: 2.0,
+            drift: 0.0,
+        });
+    }
+
+    /// Uma letra arrancada da linha: voa pro lado e pra cima.
+    pub fn debris(&mut self, ch: char, x: f32, y: f32, color: Rgb, rng: &mut Rng) {
+        self.list.push(Floater {
+            text: ch.to_string(),
+            x,
+            y,
+            age: 0.0,
+            life: rng.range(0.35, 0.6),
+            color,
+            rise: rng.range(1.0, 2.6),
+            drift: rng.range(-4.0, 4.0),
+        });
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        for f in &mut self.list {
+            f.age += dt;
+        }
+        self.list.retain(|f| f.age < f.life);
+    }
+
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Por cima de tudo: nasce branco, assume a cor e apaga no fim.
+    pub fn render(&self, buf: &mut Buffer, area: Rect) {
+        for f in &self.list {
+            let t = (f.age / f.life).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t) * (1.0 - t);
+            let y = (f.y - f.rise * ease).round();
+            if y < area.y as f32 || y >= area.bottom() as f32 {
+                continue;
+            }
+            let color = if f.age < 0.06 {
+                WHITE
+            } else {
+                f.color.lerp(BG, ((t - 0.6) / 0.4).clamp(0.0, 1.0))
+            };
+            let x0 = (f.x + f.drift * ease).round() as i32;
+            for (x, ch) in (x0..).zip(f.text.chars()) {
+                if x < area.x as i32 || x >= area.right() as i32 {
+                    continue;
+                }
+                let pos = ratatui::layout::Position::new(x as u16, y as u16);
+                if let Some(cell) = buf.cell_mut(pos) {
+                    cell.set_char(ch);
+                    cell.fg = color.color();
+                    cell.modifier.insert(ratatui::style::Modifier::BOLD);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floater_rises_and_dies() {
+        let area = Rect::new(0, 0, 20, 10);
+        let mut fl = Floaters::default();
+        fl.spawn("OI", 3.0, 8.0, YELLOW);
+        let mut buf = Buffer::empty(area);
+        fl.render(&mut buf, area);
+        assert_eq!(buf[(3, 8)].symbol(), "O");
+        fl.update(0.6);
+        let mut buf = Buffer::empty(area);
+        fl.render(&mut buf, area);
+        assert_ne!(buf[(3, 8)].symbol(), "O", "subiu");
+        fl.update(1.0);
+        assert_eq!(fl.len(), 0);
+    }
 
     #[test]
     fn combo_color_goes_blue_to_red() {

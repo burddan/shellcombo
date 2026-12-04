@@ -60,26 +60,44 @@ animação de mola, código mais fácil; mas glitch e partícula têm que ser fe
 Os desafios rodam num **sistema de arquivos falso embutido**, então o jogo funciona igual
 no Windows e no Gentoo, e treina o shell dentro do próprio shell.
 
+## Mudança de rumo (04/12/2026)
+
+Ele explicou melhor: **não é pra ensinar o que o comando faz**. É jogo de digitação
+de comando, pra pegar mão no terminal:
+
+- O comando aparece na tela (`cd -`, `ls -a`, `cat`, `grep`, `awk`...) e você digita.
+- Os atalhos do bash pra mexer na linha (Ctrl+A, Ctrl+U, Ctrl+B, Ctrl+F...) também
+  contam: quanto mais você usa, mais combo.
+- Comando mais complicado vale mais ponto.
+- Vai do iniciante (`cd`, `cd -`, `ls -a`) ao avançado (`cat`, `grep`, `awk`).
+- Os efeitos do esqueleto ficaram (ele gostou) e foram reaproveitados.
+
+Por isso saíram os desafios em forma de pergunta, os arquivos falsos e o modo de
+redigitar a resposta. O "interpretador de verdade" deixou de fazer sentido.
+
 ## Status
 
-Esqueleto jogável pronto (03/12/2026):
+Refeito como jogo de digitação (04/12/2026):
 
-- [x] tela de digitação
-- [x] contador de combo
-- [x] screen shake no erro
-- [x] explosão de partículas no acerto
+- [x] linha com os atalhos do readline (`src/editor.rs`), igual ao bash, com kill ring
+- [x] desafio de digitar e desafio de editar (linha pronta + receita de golpes)
+- [x] 8 níveis, 70 comandos sorteados por partida, edições a partir do nível 3
+- [x] golpe da receita = +1 combo; consertar erro com Ctrl+W/Alt+Backspace/Ctrl+U = +1 combo
+- [x] pontos por dificuldade, crítico, limpo, multiplicador
+- [x] painel de golpes que acende quando usa, letras apagadas voando, textos que pulam
+- [x] WPM, precisão, pausa, recorde salvo em disco
 
-Também entrou: banner de nível, acerto crítico com hit-stop, vidas, modo de
-redigitar a resposta, título com brasas subindo e tela de vitória com fogos.
+Do esqueleto ficaram: combo com cor, tremida no erro, partículas em braille, hit-stop
+no crítico, banner de nível, título com brasas e vitória com fogos.
 
-**Decisão:** o `fx::explode` do tachyonfx foi testado e descartado. Os blocos `▓░`
-que ele joga no destino explodem de novo, em cadeia, e enchem o painel. No lugar
-dele, o desafio acertado fica verde e se desfaz (`dissolve`), e cada letra solta
-uma faísca do sistema de partículas próprio (`src/juice.rs`).
+**Decisão antiga que continua:** o `fx::explode` do tachyonfx foi descartado. Os blocos
+`▓░` que ele joga explodem de novo, em cadeia, e enchem o painel. No lugar dele, o
+comando acertado fica verde e se desfaz (`dissolve`), e cada letra solta uma faísca do
+sistema de partículas próprio (`src/juice.rs`).
 
 ## Próximos passos
 
-- [ ] interpretador de verdade no sistema de arquivos falso: aceitar qualquer comando que dê a saída certa, não só a lista de respostas
+- [ ] testar no Windows Terminal e no nexus: Alt+letra e Ctrl+H chegando certo
 - [ ] som com rodio
-- [ ] mais comandos: sed, sort, uniq, cut, find, xargs
-- [ ] recorde salvo em arquivo
+- [ ] modo infinito depois de zerar
+- [ ] mais edições: Ctrl+_ (desfazer), Alt+. (último argumento)

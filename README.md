@@ -1,7 +1,8 @@
 # shellcombo
 
-Jogo arcade de terminal pra treinar comandos de shell. Aparece um desafio, você
-digita o comando, acerta e o combo sobe.
+Jogo arcade de digitação de comandos no terminal. O comando aparece, você digita
+igualzinho e dá Enter. Os atalhos do bash (Ctrl+A, Ctrl+U, Alt+B...) são **golpes**:
+usar o golpe certo na hora certa soma combo. Começa no `cd -` e termina no `awk`.
 
 ## Rodar
 
@@ -12,34 +13,69 @@ cargo run --release
 Precisa de terminal com truecolor (Windows Terminal, kitty, Alacritty) e de pelo
 menos 70x22.
 
-## Controles
+## Dois tipos de desafio
 
-| tecla | o que faz |
+- **▸ DIGITA:** o comando aparece e você digita igual. A próxima letra fica sublinhada
+  e o que você errou fica vermelho na linha.
+- **✎ EDITA:** a linha já vem escrita, com o cursor em algum lugar, e você tem que
+  deixar ela igual ao alvo. O pedaço que falta mudar fica amarelo, e a receita
+  (`Ctrl+A → "sudo "`) mostra os golpes que valem combo.
+
+## Golpes
+
+Todos funcionam como no bash, inclusive o Ctrl+Y colando o que Ctrl+U/K/W/Alt+D apagou.
+
+| golpe | faz |
 |---|---|
-| Enter | envia o comando |
-| Ctrl+U | limpa a linha (igual no bash) |
-| Ctrl+W | apaga a última palavra (igual no bash) |
-| Esc | volta pro menu; no menu, sai |
-| Ctrl+C | sai |
+| Ctrl+A / Ctrl+E | vai pro início / fim da linha |
+| Ctrl+B / Ctrl+F | anda uma letra pra trás / frente |
+| Alt+B / Alt+F | anda uma palavra pra trás / frente |
+| Ctrl+U / Ctrl+K | apaga tudo antes / depois do cursor |
+| Ctrl+W | apaga a palavra antes do cursor (até o espaço) |
+| Alt+Backspace | apaga a palavra antes do cursor (para na pontuação) |
+| Alt+D | apaga a palavra depois do cursor |
+| Ctrl+Y | cola o que foi apagado |
+| Ctrl+H / Ctrl+D | apaga a letra antes / debaixo do cursor |
+| Ctrl+T | troca as duas letras em volta do cursor |
+| Alt+U / Alt+L / Alt+C | MAIÚSCULA / minúscula / Capitaliza a palavra |
+
+Setas, Home, End, Backspace e Delete também funcionam, mas não valem combo.
+Ctrl+L limpa a tela (só o efeito).
 
 ## Regras
 
-- 6 níveis, 19 desafios, 3 vidas.
-- Acerto vale 100 + até 100 de bônus por velocidade, vezes o multiplicador (sobe 1 a cada 5 de combo).
-- **Crítico:** responder com 60% do tempo sobrando vale ×1.5, congela a tela e inverte as cores.
-- **Errou ou o tempo acabou:** perde uma vida, o combo zera, a resposta aparece e você redigita, sem pontos.
+- 8 níveis, 70 comandos sorteados por partida, 3 vidas. Passar de nível devolve uma vida.
+- Níveis: navegação → arquivos → atalhos → ler e buscar → pipes → sistema → git → mestre.
+- **Combo:** +1 por acerto, +1 por golpe da receita numa edição (cada golpe vale uma vez
+  por desafio) e +1 quando você conserta um erro de digitação com Ctrl+W, Alt+Backspace ou Ctrl+U.
+- **Pontos:** comando mais difícil vale mais (símbolo pesa mais que letra), vezes o bônus de
+  velocidade, vezes o multiplicador (sobe 1 a cada 5 de combo).
+- **Crítico:** acertar com metade do tempo sobrando vale ×1.5, congela a tela e inverte as cores.
+- **Limpo:** acertar sem nenhuma letra errada vale ×1.2.
+- **Errou o Enter ou o tempo acabou:** perde uma vida, o combo zera e vem o próximo comando.
+- O recorde fica em `~/.local/share/shellcombo/recorde`.
+
+| tecla | fora dos golpes |
+|---|---|
+| Enter | roda o comando |
+| Esc | pausa (na pausa, `q` volta pro menu) |
+| Ctrl+C | sai |
 
 ## Código
 
 | arquivo | o quê |
 |---|---|
 | `src/main.rs` | loop de 60 fps e leitura das teclas |
-| `src/game.rs` | regras: combo, pontos, vidas, tempo |
-| `src/challenges.rs` | desafios, arquivos falsos e comparação dos comandos |
-| `src/app.rs` | transforma os eventos do jogo em animação (tachyonfx + partículas) |
+| `src/editor.rs` | a linha de comando com os atalhos do readline |
+| `src/levels.rs` | níveis, comandos, desafios de edição e o sorteio da partida |
+| `src/game.rs` | regras: combo, golpes, pontos, vidas, tempo |
+| `src/app.rs` | tecla → golpe, e cada evento do jogo vira animação |
 | `src/ui.rs` | desenho das telas |
-| `src/juice.rs` | cores, partículas em braille, tremida de tela |
+| `src/juice.rs` | cores, partículas em braille, textos que pulam, tremida de tela |
 | `src/bigtext.rs` | fonte grande de blocos |
+| `src/record.rs` | recorde em disco |
 
-Pra criar um desafio novo, adicione uma entrada em `CHALLENGES` em `src/challenges.rs`.
+Pra criar um comando novo, adicione em `commands` do nível em `src/levels.rs`. Pra criar
+uma edição, adicione um `ed(início, alvo, receita)` em `edits`: `‸` no início marca o
+cursor, e o teste `every_edit_recipe_reaches_its_target` confere que a receita chega no alvo.
 Os testes rodam com `cargo test`.

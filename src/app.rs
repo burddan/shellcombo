@@ -12,32 +12,44 @@ use ratatui::{
 use tachyonfx::{Duration, EffectManager, Interpolation, Motion, fx};
 
 use crate::{
-    challenges::CHALLENGES,
-    game::{Cue, Game, Screen},
+    editor::{Bind, Change, Op},
+    game::{Cue, Game, Input, Screen},
     juice::{
-        self, BG, Burst, CYAN, DIM, GREEN, MAGENTA, ORANGE, Particle, Particles, RED, Rgb, Rng,
-        Shake, TEXT, WHITE, YELLOW,
+        self, BG, Burst, CYAN, DIM, Floaters, GREEN, MAGENTA, ORANGE, Particle, Particles, RED,
+        Rgb, Rng, Shake, TEXT, WHITE, YELLOW,
     },
-    ui,
+    levels::Challenge,
+    record, ui,
 };
 
-/// Quanto tempo o desafio acertado fica na tela explodindo.
+/// Quanto tempo o comando que acabou de sair fica na tela se desfazendo.
 const OUTGOING_SECS: f32 = 0.28;
 /// Congelada do acerto crítico (hit-stop).
 const HIT_STOP_SECS: f32 = 0.09;
+
+/// O comando que acabou de sair (acertado ou errado), ainda na tela.
+pub struct Outgoing {
+    pub ch: Challenge,
+    pub left: f32,
+    pub hit: bool,
+}
 
 pub struct App {
     pub game: Game,
     pub effects: EffectManager<&'static str>,
     pub particles: Particles,
+    pub floaters: Floaters,
     pub shake: Shake,
     pub rng: Rng,
     pub freeze: f32,
     pub time: f32,
     pub size: Rect,
     pub shown_score: f64,
-    /// (desafio, segundos) que está saindo da tela depois de um acerto.
-    pub outgoing: Option<(usize, f32)>,
+    pub outgoing: Option<Outgoing>,
+    /// Quando cada golpe foi usado pela última vez (pra acender no painel).
+    pub bind_flash: [f32; Bind::ALL.len()],
+    /// Primeira letra visível da linha no último quadro.
+    pub view: usize,
     pub quit: bool,
     spawn_timer: f32,
 }
@@ -46,6 +58,31 @@ impl Default for App {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Tecla → o que ela faz na partida.
+fn input_for(key: KeyEvent) -> Option<Input> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    Some(match key.code {
+        KeyCode::Enter => Input::Enter,
+        KeyCode::Backspace if alt => Input::Bind(Bind::AltBackspace),
+        KeyCode::Backspace if ctrl => Input::Bind(Bind::CtrlH),
+        KeyCode::Backspace => Input::Op(Op::Backspace),
+        KeyCode::Delete => Input::Op(Op::Delete),
+        KeyCode::Left if ctrl || alt => Input::Op(Op::WordLeft),
+        KeyCode::Right if ctrl || alt => Input::Op(Op::WordRight),
+        KeyCode::Left => Input::Op(Op::Left),
+        KeyCode::Right => Input::Op(Op::Right),
+        KeyCode::Home => Input::Op(Op::Home),
+        KeyCode::End => Input::Op(Op::End),
+        // Ctrl+Alt é o AltGr de teclado ABNT no Windows: vira letra.
+        KeyCode::Char(c) if ctrl && alt => Input::Op(Op::Insert(c)),
+        KeyCode::Char(c) if ctrl => Input::Bind(Bind::ctrl(c.to_ascii_lowercase())?),
+        KeyCode::Char(c) if alt => Input::Bind(Bind::alt(c.to_ascii_lowercase())?),
+        KeyCode::Char(c) => Input::Op(Op::Insert(c)),
+        _ => return None,
+    })
 }
 
 impl App {
@@ -62,9 +99,10 @@ impl App {
             ),
         );
         Self {
-            game: Game::new(),
+            game: Game::new(Rng::seeded(), record::load()),
             effects,
             particles: Particles::default(),
+            floaters: Floaters::default(),
             shake: Shake::default(),
             rng: Rng::seeded(),
             freeze: 0.0,
@@ -72,6 +110,8 @@ impl App {
             size: Rect::new(0, 0, 80, 24),
             shown_score: 0.0,
             outgoing: None,
+            bind_flash: [-10.0; Bind::ALL.len()],
+            view: 0,
             quit: false,
             spawn_timer: 0.0,
         }
@@ -91,13 +131,14 @@ impl App {
         let cues = self.game.tick(dt);
         self.handle(cues);
         self.particles.update(dt);
+        self.floaters.update(dt);
         self.shake.update(real);
 
-        if let Some((_, left)) = self.outgoing.as_mut() {
-            *left -= dt;
-        }
-        if self.outgoing.is_some_and(|(_, left)| left <= 0.0) {
-            self.outgoing = None;
+        if let Some(out) = self.outgoing.as_mut() {
+            out.left -= dt;
+            if out.left <= 0.0 {
+                self.outgoing = None;
+            }
         }
 
         // o placar conta subindo em vez de pular
@@ -123,17 +164,19 @@ impl App {
             return;
         }
         let (dx, dy) = self.shake.offset(&mut self.rng);
-        // o que já foi digitado nunca fica coberto por partícula
+        // o que está escrito na linha nunca fica coberto por partícula
         let mut protect = None;
         match self.game.screen {
             Screen::Title => ui::title(frame, area, self),
             Screen::Playing => {
                 let l = ui::layout(area, dx, dy);
+                let line = &self.game.line;
+                self.view = ui::view_start(line.len(), line.cursor(), ui::input_room(&l));
                 ui::playing(frame, &l, self);
                 let inner = ui::panel_inner(l.input);
-                let (cursor_x, _) = ui::cursor_cell(&l, &self.game.input);
+                let shown = (line.len().max(line.cursor() + 1) - self.view) as u16;
                 protect = Some(Rect {
-                    width: (cursor_x as u16 + 1).saturating_sub(inner.x),
+                    width: (2 + shown).min(inner.width),
                     height: 1,
                     ..inner
                 });
@@ -143,6 +186,7 @@ impl App {
         }
         self.effects.process_effects(dt, frame.buffer_mut(), area);
         self.particles.render(frame.buffer_mut(), area, protect);
+        self.floaters.render(frame.buffer_mut(), area);
         if self.freeze > 0.0 {
             frame
                 .buffer_mut()
@@ -152,7 +196,6 @@ impl App {
 
     pub fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
@@ -168,37 +211,50 @@ impl App {
                 KeyCode::Esc => self.back_to_title(),
                 _ => {}
             },
-            Screen::Playing => match key.code {
-                KeyCode::Esc => self.back_to_title(),
-                KeyCode::Enter => {
-                    let cues = self.game.submit();
-                    self.handle(cues);
-                }
-                KeyCode::Backspace => self.game.backspace(),
-                KeyCode::Char('u') if ctrl && !alt => self.game.clear_line(),
-                KeyCode::Char('w') if ctrl && !alt => self.game.delete_word(),
-                // Ctrl+Alt passa: é o AltGr de teclado ABNT no Windows.
-                KeyCode::Char(c) if !ctrl || alt => {
-                    self.game.type_char(c);
-                    self.typing_sparks();
-                }
+            Screen::Playing if self.game.paused => match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.game.toggle_pause(),
+                KeyCode::Char('q') => self.back_to_title(),
                 _ => {}
+            },
+            Screen::Playing => match key.code {
+                KeyCode::Esc => self.game.toggle_pause(),
+                // Ctrl+L limpa a tela no bash: aqui só passa a vassoura
+                KeyCode::Char('l') if ctrl => self.effects.add_unique_effect(
+                    "screen",
+                    fx::sweep_in(
+                        Motion::UpToDown,
+                        8,
+                        0,
+                        BG.color(),
+                        (260, Interpolation::QuadOut),
+                    ),
+                ),
+                _ => {
+                    if let Some(input) = input_for(key) {
+                        let cues = self.game.press(input);
+                        self.handle(cues);
+                    }
+                }
             },
         }
     }
 
     fn start(&mut self) {
         self.particles.clear();
+        self.floaters.clear();
         self.outgoing = None;
         self.freeze = 0.0;
         self.shown_score = 0.0;
+        self.bind_flash = [-10.0; Bind::ALL.len()];
         let cues = self.game.start();
         self.handle(cues);
     }
 
     fn back_to_title(&mut self) {
         self.game.screen = Screen::Title;
+        self.game.paused = false;
         self.particles.clear();
+        self.floaters.clear();
         self.outgoing = None;
         self.effects
             .add_unique_effect("screen", fx::coalesce((700, Interpolation::ExpoOut)));
@@ -213,7 +269,7 @@ impl App {
                     "screen",
                     fx::sweep_in(Motion::LeftToRight, 30, 0, BG.color(), (450, QuadOut)),
                 ),
-                Cue::LevelUp => {
+                Cue::LevelUp { life } => {
                     let banner = fx::sequence(&[
                         fx::coalesce((450, QuadOut)),
                         fx::sleep(800),
@@ -221,57 +277,77 @@ impl App {
                     ]);
                     self.effects
                         .add_unique_effect("banner", banner.with_area(ui::banner_rect(&l)));
+                    if life {
+                        // coração subindo do VIDAS
+                        let (x, y) = (l.stats.x as f32 + 10.0, l.stats.y as f32 + 2.0);
+                        self.burst(x, y, 40, 60.0, &[RED, Rgb(255, 150, 170), WHITE]);
+                        self.floaters.spawn("+1 ♥", x + 7.0, y, RED);
+                    }
                 }
-                Cue::Shown { after_hit } => {
-                    let exploding = after_hit && self.outgoing.is_some();
-                    let prompt = if exploding {
-                        // o desafio acertado fica verde e se desfaz (as faíscas saem no Hit)
-                        fx::sequence(&[
-                            fx::parallel(&[
-                                fx::fade_to_fg(GREEN.color(), (140, QuadOut)),
-                                fx::dissolve((280, QuadIn)),
-                            ]),
-                            fx::coalesce((320, QuadOut)),
-                        ])
+                Cue::Shown { after_hit } => self.shown(&l, after_hit),
+                Cue::Typed { change, ok } => {
+                    let (x, y) = ui::char_cell(&l, self.view, change.from);
+                    if ok {
+                        let c = juice::combo_color(self.game.combo, self.time);
+                        self.burst(x, y, 4, 30.0, &[c, c.lerp(WHITE, 0.4)]);
                     } else {
-                        fx::coalesce((380, QuadOut))
-                    };
-                    let files = if exploding {
-                        fx::sequence(&[fx::dissolve(280), fx::coalesce((320, QuadOut))])
-                    } else {
-                        fx::coalesce((380, QuadOut))
-                    };
-                    self.effects.add_unique_effect(
-                        "challenge",
-                        prompt.with_area(ui::panel_inner(l.challenge)),
-                    );
-                    self.effects
-                        .add_unique_effect("files", files.with_area(ui::panel_inner(l.files)));
+                        // letra errada: pisca vermelho em cima dela e treme de leve
+                        self.shake.add(0.25);
+                        self.burst(x, y, 10, 45.0, &[RED, ORANGE]);
+                        self.effects.add_unique_effect(
+                            "typo",
+                            fx::fade_from(WHITE.color(), RED.color(), (260, QuadOut))
+                                .with_area(ui::char_span(&l, self.view, change.from, change.to)),
+                        );
+                    }
                 }
-                Cue::Hit {
-                    solved,
-                    crit,
+                Cue::Edited { change } => self.line_fx(&l, &change, DIM),
+                Cue::Bind {
+                    bind,
+                    change,
+                    credited,
                     milestone,
                 } => {
-                    if self.game.banner <= 0.0 {
-                        self.outgoing = Some((solved, OUTGOING_SECS));
-                        self.shatter_prompt(&l, solved);
+                    self.bind_flash[bind.index()] = self.time;
+                    self.line_fx(&l, &change, CYAN);
+                    if credited {
+                        let c = juice::combo_color(self.game.combo, self.time);
+                        self.combo_pop(&l, &format!("{}!", bind.label().to_uppercase()), c);
                     }
-                    let (x, y) = ui::cursor_cell(&l, &self.game.last_input);
+                    if milestone {
+                        self.milestone(&l);
+                    }
+                }
+                Cue::Fixed { milestone, .. } => {
+                    self.combo_pop(&l, "CONSERTOU!", GREEN);
+                    if milestone {
+                        self.milestone(&l);
+                    }
+                }
+                Cue::Hit {
+                    at,
+                    points,
+                    crit,
+                    milestone,
+                    ..
+                } => {
+                    let ch = self.game.run[at];
+                    self.outgoing = Some(Outgoing {
+                        ch,
+                        left: OUTGOING_SECS,
+                        hit: true,
+                    });
+                    self.shatter_target(&l, ch.target, &[GREEN, GREEN, WHITE]);
+                    let end = ch.target.chars().count().min(ui::input_room(&l));
+                    let (x, y) = ui::char_cell(&l, 0, end);
                     let c = juice::combo_color(self.game.combo, self.time);
-                    let colors = [c, c.lerp(WHITE, 0.5), YELLOW];
-                    self.particles.burst(
-                        &mut self.rng,
-                        &Burst {
-                            x,
-                            y,
-                            count: if crit { 110 } else { 50 },
-                            speed: if crit { 120.0 } else { 80.0 },
-                            life: (0.4, 0.9),
-                            gravity: 70.0,
-                            up: 25.0,
-                            colors: &colors,
-                        },
+                    let (count, speed) = if crit { (110, 120.0) } else { (50, 80.0) };
+                    self.burst(x, y, count, speed, &[c, c.lerp(WHITE, 0.5), YELLOW]);
+                    self.floaters.spawn(
+                        format!("+{}", ui::thousands(points)),
+                        x + 1.0,
+                        l.input.y as f32,
+                        if crit { YELLOW } else { c },
                     );
                     self.effects.add_unique_effect(
                         "combo",
@@ -281,29 +357,17 @@ impl App {
                         self.freeze = HIT_STOP_SECS;
                     }
                     if milestone {
-                        let rainbow: Vec<Rgb> =
-                            (0..12).map(|i| juice::hue(i as f32 / 12.0)).collect();
-                        let (cx, cy) = (l.combo.x as f32 + 10.0, l.combo.y as f32 + 2.0);
-                        self.particles.burst(
-                            &mut self.rng,
-                            &Burst {
-                                x: cx,
-                                y: cy,
-                                count: 180,
-                                speed: 130.0,
-                                life: (0.6, 1.3),
-                                gravity: 60.0,
-                                up: 20.0,
-                                colors: &rainbow,
-                            },
-                        );
-                        self.effects.add_unique_effect(
-                            "hud",
-                            fx::fade_from_fg(YELLOW.color(), (700, QuadOut)).with_area(l.hud),
-                        );
+                        self.milestone(&l);
                     }
                 }
-                Cue::Miss { broke } => {
+                Cue::Miss { at, broke, .. } => {
+                    let ch = self.game.run[at];
+                    self.outgoing = Some(Outgoing {
+                        ch,
+                        left: OUTGOING_SECS,
+                        hit: false,
+                    });
+                    self.shatter_target(&l, ch.target, &[RED, Rgb(150, 40, 60)]);
                     self.shake.add(0.9);
                     self.effects.add_unique_effect(
                         "flash",
@@ -331,25 +395,12 @@ impl App {
                         );
                     }
                 }
-                Cue::WrongAgain => self.shake.add(0.5),
-                Cue::Retyped => {
-                    let (x, y) = ui::cursor_cell(&l, &self.game.last_input);
-                    self.particles.burst(
-                        &mut self.rng,
-                        &Burst {
-                            x,
-                            y,
-                            count: 25,
-                            speed: 50.0,
-                            life: (0.3, 0.6),
-                            gravity: 60.0,
-                            up: 15.0,
-                            colors: &[GREEN, WHITE],
-                        },
-                    );
-                }
                 Cue::GameOver | Cue::Won => {
                     self.particles.clear();
+                    self.floaters.clear();
+                    if self.game.new_record {
+                        record::save(self.game.record);
+                    }
                     self.effects
                         .add_unique_effect("screen", fx::coalesce((900, ExpoOut)));
                 }
@@ -357,18 +408,130 @@ impl App {
         }
     }
 
-    /// Uma faísca por letra do desafio acertado, saindo de onde a letra está.
+    /// Comando novo entrando: o velho (se tiver) fica verde ou vermelho e se
+    /// desfaz, e o novo se monta. Na edição, a linha pronta se monta também.
+    fn shown(&mut self, l: &ui::PlayLayout, after_hit: bool) {
+        use Interpolation::*;
+        let target = match &self.outgoing {
+            Some(out) => {
+                let c = if out.hit && after_hit { GREEN } else { RED };
+                fx::sequence(&[
+                    fx::parallel(&[
+                        fx::fade_to_fg(c.color(), (140, QuadOut)),
+                        fx::dissolve((280, QuadIn)),
+                    ]),
+                    fx::coalesce((320, QuadOut)),
+                ])
+            }
+            None => fx::coalesce((380, QuadOut)),
+        };
+        self.effects
+            .add_unique_effect("target", target.with_area(ui::panel_inner(l.target)));
+        if self.game.is_edit() {
+            let delay = if self.outgoing.is_some() { 280 } else { 0 };
+            self.effects.add_unique_effect(
+                "line",
+                fx::sequence(&[fx::sleep(delay), fx::coalesce((420, QuadOut))])
+                    .with_area(ui::panel_inner(l.input)),
+            );
+        }
+    }
+
+    /// Efeito do que uma tecla fez na linha: letras apagadas voam, o cursor
+    /// que pulou deixa rastro, o que mudou (colar, trocar, maiúscula) acende.
+    fn line_fx(&mut self, l: &ui::PlayLayout, change: &Change, trail: Rgb) {
+        use Interpolation::*;
+        if let Some((at, text)) = &change.removed {
+            for (k, ch) in text.chars().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let (x, y) = ui::char_cell(l, self.view, at + k);
+                let color = if self.rng.f32() < 0.6 { RED } else { ORANGE };
+                self.floaters.debris(ch, x, y, color, &mut self.rng);
+            }
+        } else if let Some((a, b)) = change.touched {
+            self.effects.add_unique_effect(
+                "touch",
+                fx::fade_from(BG.color(), GREEN.color(), (380, QuadOut))
+                    .with_area(ui::char_span(l, self.view, a, b)),
+            );
+            let (x, y) = ui::char_cell(l, self.view, b);
+            self.burst(x, y, 12, 40.0, &[GREEN, YELLOW]);
+        } else if change.from != change.to {
+            // rastro de onde o cursor saiu até onde chegou
+            let span = ui::char_span(l, self.view, change.from, change.to);
+            self.effects.add_unique_effect(
+                "move",
+                fx::fade_from(WHITE.color(), trail.lerp(BG, 0.35).color(), (300, QuadOut))
+                    .with_area(span),
+            );
+        }
+    }
+
+    /// Texto grande pulando da linha + o número do combo piscando.
+    fn combo_pop(&mut self, l: &ui::PlayLayout, text: &str, color: Rgb) {
+        let (x, _) = ui::char_cell(l, self.view, self.game.line.cursor());
+        let room = (l.input.right() as f32 - text.chars().count() as f32 - 1.0).max(0.0);
+        self.floaters
+            .spawn(text, x.min(room), l.input.y as f32, color);
+        self.effects.add_unique_effect(
+            "combo",
+            fx::fade_from_fg(WHITE.color(), (300, Interpolation::QuadOut)).with_area(l.combo),
+        );
+        let (cx, cy) = (l.combo.x as f32 + 10.0, l.combo.y as f32 + 2.0);
+        self.burst(cx, cy, 24, 70.0, &[color, WHITE]);
+    }
+
+    fn milestone(&mut self, l: &ui::PlayLayout) {
+        let rainbow: Vec<Rgb> = (0..12).map(|i| juice::hue(i as f32 / 12.0)).collect();
+        let (cx, cy) = (l.combo.x as f32 + 10.0, l.combo.y as f32 + 2.0);
+        self.particles.burst(
+            &mut self.rng,
+            &Burst {
+                x: cx,
+                y: cy,
+                count: 180,
+                speed: 130.0,
+                life: (0.6, 1.3),
+                gravity: 60.0,
+                up: 20.0,
+                colors: &rainbow,
+            },
+        );
+        self.effects.add_unique_effect(
+            "hud",
+            fx::fade_from_fg(YELLOW.color(), (700, Interpolation::QuadOut)).with_area(l.hud),
+        );
+    }
+
+    fn burst(&mut self, x: f32, y: f32, count: usize, speed: f32, colors: &[Rgb]) {
+        self.particles.burst(
+            &mut self.rng,
+            &Burst {
+                x,
+                y,
+                count,
+                speed,
+                life: (0.2, 0.55),
+                gravity: 60.0,
+                up: 12.0,
+                colors,
+            },
+        );
+    }
+
+    /// Uma faísca por letra do comando que saiu, de onde a letra está.
     /// A posição ignora a quebra de linha por palavra: é aproximada, e pra faísca basta.
-    fn shatter_prompt(&mut self, l: &ui::PlayLayout, solved: usize) {
-        let inner = ui::panel_inner(l.challenge);
+    fn shatter_target(&mut self, l: &ui::PlayLayout, target: &str, colors: &[Rgb]) {
+        let inner = ui::panel_inner(l.target);
         let width = inner.width.max(1) as usize;
-        let prompt = CHALLENGES[solved].prompt;
-        for (i, ch) in prompt.chars().enumerate() {
+        for (i, ch) in target.chars().enumerate() {
             if ch == ' ' {
                 continue;
             }
-            let (col, row) = ((i % width) as f32, (i / width) as f32);
-            let color = if self.rng.f32() < 0.7 { GREEN } else { WHITE };
+            let (col, row) = ((i % width) as f32, (i / width) as f32 + 2.0);
+            let color = colors[self.rng.next_u64() as usize % colors.len()];
             let p = Particle {
                 x: (inner.x as f32 + col) * 2.0 + 1.0,
                 y: (inner.y as f32 + row) * 4.0 + 2.0,
@@ -381,25 +544,6 @@ impl App {
             };
             self.particles.push(p);
         }
-    }
-
-    fn typing_sparks(&mut self) {
-        let l = ui::layout(self.size, 0, 0);
-        let (x, y) = ui::cursor_cell(&l, &self.game.input);
-        let c = juice::combo_color(self.game.combo, self.time);
-        self.particles.burst(
-            &mut self.rng,
-            &Burst {
-                x,
-                y,
-                count: 4,
-                speed: 30.0,
-                life: (0.15, 0.3),
-                gravity: 40.0,
-                up: 8.0,
-                colors: &[c, c.lerp(WHITE, 0.4)],
-            },
-        );
     }
 
     /// Partículas de fundo: brasas subindo no título, fogos quando zera.
@@ -453,5 +597,52 @@ impl App {
             }
             _ => self.spawn_timer = 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    #[test]
+    fn keys_map_to_binds() {
+        let none = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        let alt = KeyModifiers::ALT;
+        assert_eq!(
+            input_for(key(KeyCode::Char('a'), ctrl)),
+            Some(Input::Bind(Bind::CtrlA))
+        );
+        assert_eq!(
+            input_for(key(KeyCode::Char('b'), alt)),
+            Some(Input::Bind(Bind::AltB))
+        );
+        assert_eq!(
+            input_for(key(KeyCode::Backspace, alt)),
+            Some(Input::Bind(Bind::AltBackspace))
+        );
+        // Ctrl+H chega como Ctrl+h no terminal
+        assert_eq!(
+            input_for(key(KeyCode::Char('h'), ctrl)),
+            Some(Input::Bind(Bind::CtrlH))
+        );
+        assert_eq!(
+            input_for(key(KeyCode::Char('/'), ctrl | alt)),
+            Some(Input::Op(Op::Insert('/'))),
+            "AltGr vira letra"
+        );
+        assert_eq!(
+            input_for(key(KeyCode::Char('A'), KeyModifiers::SHIFT)),
+            Some(Input::Op(Op::Insert('A')))
+        );
+        assert_eq!(input_for(key(KeyCode::Char('z'), ctrl)), None);
+        assert_eq!(
+            input_for(key(KeyCode::Left, none)),
+            Some(Input::Op(Op::Left))
+        );
     }
 }

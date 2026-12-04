@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Layout, Margin, Rect},
+    layout::{Constraint, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
@@ -14,9 +14,12 @@ use ratatui::{
 use crate::{
     app::App,
     bigtext,
-    challenges::{self, CHALLENGES, LEVELS},
-    game::{Feedback, MAX_LIVES},
-    juice::{self, BG, BORDER, CYAN, DIM, GREEN, MAGENTA, PANEL, RED, Rgb, TEXT, TRACK, YELLOW},
+    editor::Bind,
+    game::{self, Feedback, MAX_LIVES},
+    juice::{
+        self, BG, BORDER, CYAN, DIM, GREEN, MAGENTA, PANEL, RED, Rgb, TEXT, TRACK, WHITE, YELLOW,
+    },
+    levels::{Challenge, LEVELS, Step},
 };
 
 pub const MIN_W: u16 = 70;
@@ -26,8 +29,8 @@ pub struct PlayLayout {
     pub hud: Rect,
     pub combo: Rect,
     pub stats: Rect,
-    pub challenge: Rect,
-    pub files: Rect,
+    pub target: Rect,
+    pub moves: Rect,
     pub timer: Rect,
     pub input: Rect,
     pub feedback: Rect,
@@ -51,16 +54,16 @@ pub fn layout(area: Rect, dx: i16, dy: i16) -> PlayLayout {
         Constraint::Length(1),
     ])
     .areas(inner);
-    let [challenge, files] =
-        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(mid);
+    let [target, moves] =
+        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(mid);
     let [combo, stats] = Layout::horizontal([Constraint::Length(28), Constraint::Min(10)])
         .areas(hud.inner(Margin::new(1, 1)));
     PlayLayout {
         hud,
         combo,
         stats,
-        challenge,
-        files,
+        target,
+        moves,
         timer,
         input,
         feedback,
@@ -79,29 +82,41 @@ pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
 }
 
 pub fn banner_rect(l: &PlayLayout) -> Rect {
-    centered(l.challenge.union(l.files), 46, 5)
+    centered(l.target.union(l.moves), 46, 6)
 }
 
 pub fn panel_inner(r: Rect) -> Rect {
     r.inner(Margin::new(1, 1))
 }
 
-/// O fim do que foi digitado, cortado pra caber na caixa.
-pub fn visible_input(input: &str, inner: Rect) -> &str {
-    let avail = inner.width.saturating_sub(3) as usize;
-    let skip = input.chars().count().saturating_sub(avail);
-    match input.char_indices().nth(skip) {
-        Some((i, _)) => &input[i..],
-        None if skip == 0 => input,
-        None => "",
+/// Quantas letras da linha cabem depois do `$ `.
+pub fn input_room(l: &PlayLayout) -> usize {
+    panel_inner(l.input).width.saturating_sub(3) as usize
+}
+
+/// Primeira letra visível da linha: rola pra manter o cursor à vista.
+pub fn view_start(len: usize, cursor: usize, room: usize) -> usize {
+    if len < room {
+        0
+    } else {
+        (cursor + 1).saturating_sub(room)
     }
 }
 
-/// Célula logo depois do texto digitado (onde fica o cursor).
-pub fn cursor_cell(l: &PlayLayout, input: &str) -> (f32, f32) {
+/// Célula (x, y) da letra `i` da linha, com a linha rolada a partir de `view`.
+pub fn char_cell(l: &PlayLayout, view: usize, i: usize) -> (f32, f32) {
     let inner = panel_inner(l.input);
-    let shown = visible_input(input, inner).chars().count() as u16;
-    ((inner.x + 2 + shown) as f32, inner.y as f32)
+    let col = i.saturating_sub(view) as u16;
+    ((inner.x + 2 + col) as f32, inner.y as f32)
+}
+
+/// Faixa de células da linha entre as letras `a` e `b` (pra efeito).
+pub fn char_span(l: &PlayLayout, view: usize, a: usize, b: usize) -> Rect {
+    let (lo, hi) = (a.min(b), a.max(b).max(a.min(b) + 1));
+    let (x0, y) = char_cell(l, view, lo);
+    let (x1, _) = char_cell(l, view, hi);
+    let inner = panel_inner(l.input);
+    Rect::new(x0 as u16, y as u16, (x1 - x0).max(1.0) as u16, 1).intersection(inner)
 }
 
 pub fn thousands(n: u64) -> String {
@@ -181,18 +196,29 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         CYAN.lerp(MAGENTA, k).color()
     });
     let blink = (t * 1.8).fract() < 0.65;
+    let record = app.game.record;
     let lines = vec![
-        Line::from(span("o shell no modo arcade", TEXT)).centered(),
+        Line::from(span(
+            "digita os comandos, edita com os atalhos do bash, segura o combo",
+            TEXT,
+        ))
+        .centered(),
         Line::raw(""),
         Line::from(span(
             format!(
-                "{} níveis · {} desafios · {} vidas",
+                "{} níveis · {} comandos · {} vidas",
                 LEVELS.len(),
-                CHALLENGES.len(),
+                game::run_length(),
                 MAX_LIVES
             ),
             DIM,
         ))
+        .centered(),
+        Line::from(if record > 0 {
+            vec![span("recorde ", DIM), bold(thousands(record), YELLOW)]
+        } else {
+            vec![]
+        })
         .centered(),
         Line::raw(""),
         Line::from(if blink {
@@ -207,20 +233,68 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         x: area.x,
         y: y + bigtext::HEIGHT + 2,
         width: area.width,
-        height: 6,
+        height: 7,
     }
     .intersection(area);
     frame.render_widget(Paragraph::new(lines), rect);
+}
+
+/// O alvo, colorido pelo quanto a linha já bate: verde o que está certo,
+/// amarelo o que falta mudar (edição), sublinhada a próxima letra (digitação).
+fn target_line(ch: &Challenge, line: &[char], edit: bool) -> Line<'static> {
+    let t: Vec<char> = ch.target.chars().collect();
+    let (prefix, suffix) = game::matched(line, ch.target, edit);
+    let mid_end = t.len() - suffix;
+    let mut spans = Vec::new();
+    let seg = |a: usize, b: usize| -> String { t[a..b].iter().collect() };
+    spans.push(bold(seg(0, prefix), GREEN));
+    if edit {
+        if prefix < mid_end {
+            spans.push(Span::styled(
+                seg(prefix, mid_end),
+                Style::new()
+                    .fg(YELLOW.color())
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            ));
+        }
+        spans.push(bold(seg(mid_end, t.len()), GREEN));
+    } else if prefix < t.len() {
+        spans.push(Span::styled(
+            seg(prefix, prefix + 1),
+            Style::new()
+                .fg(WHITE.color())
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        ));
+        spans.push(bold(seg(prefix + 1, t.len()), TEXT));
+    }
+    Line::from(spans)
+}
+
+/// A receita da edição como sequência de golpe: `Ctrl+A → "sudo "`.
+fn recipe_line(ch: &Challenge, credited: &[Bind]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, step) in ch.edit.map(|e| e.steps).unwrap_or(&[]).iter().enumerate() {
+        if i > 0 {
+            spans.push(span(" → ", DIM));
+        }
+        match step {
+            Step::K(b) if credited.contains(b) => {
+                spans.push(bold(format!("✓{}", b.label()), GREEN))
+            }
+            Step::K(b) => spans.push(bold(b.label(), YELLOW)),
+            Step::T(s) => spans.push(span(format!("\"{s}\""), TEXT)),
+        }
+    }
+    Line::from(spans)
 }
 
 pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     let g = &app.game;
     let combo = juice::combo_color(g.combo, app.time);
     let digits = if g.combo == 0 { DIM } else { combo };
-    let current = g.challenge();
+    let current = *g.current();
     let level = &LEVELS[current.level];
-    // Logo depois de um acerto, o desafio velho fica na tela enquanto explode.
-    let shown = app.outgoing.map(|(i, _)| &CHALLENGES[i]).unwrap_or(current);
+    let edit = current.edit.is_some();
 
     // placar
     frame.render_widget(panel(" shellcombo ", combo.lerp(BORDER, 0.55)), l.hud);
@@ -236,6 +310,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     let hearts: String = (0..MAX_LIVES)
         .map(|i| if i < g.lives { "♥ " } else { "♡ " })
         .collect();
+    let pad = |s: String, w: usize| format!("{s:<w$}");
     let stats = vec![
         Line::from(vec![
             span("PONTOS   ", DIM),
@@ -246,61 +321,79 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             span(format!("{}/{}  ", current.level + 1, LEVELS.len()), TEXT),
             bold(level.name, CYAN),
         ]),
-        Line::from(vec![span("VIDAS    ", DIM), bold(hearts, RED)]),
         Line::from(vec![
-            span("MULT     ", DIM),
+            span("VIDAS    ", DIM),
+            bold(pad(hearts, 9), RED),
+            span("MULT ", DIM),
             bold(format!("x{}", g.multiplier()), digits),
         ]),
         Line::from(vec![
+            span("WPM      ", DIM),
+            span(pad(g.wpm().to_string(), 9), TEXT),
+            span("PREC ", DIM),
+            span(format!("{}%", g.accuracy()), TEXT),
+        ]),
+        Line::from(vec![
             span("RECORDE  ", DIM),
-            span(format!("combo {}", g.best_combo), TEXT),
+            span(thousands(g.record.max(g.score)), TEXT),
         ]),
     ];
     frame.render_widget(Paragraph::new(stats), l.stats);
 
-    // desafio e arquivos
-    let number = (g.index + 1).min(CHALLENGES.len());
+    // alvo
+    let number = (g.index + 1).min(g.run.len());
     frame.render_widget(
-        panel(format!(" desafio {number}/{} ", CHALLENGES.len()), BORDER),
-        l.challenge,
+        panel(format!(" comando {number}/{} ", g.run.len()), BORDER),
+        l.target,
     );
-    frame.render_widget(panel(" arquivos ", BORDER), l.files);
+    let target_inner = panel_inner(l.target);
     if g.banner <= 0.0 {
-        let mut lines = vec![Line::from(bold(shown.prompt, TEXT))];
-        if g.retry && app.outgoing.is_none() {
-            lines.push(Line::raw(""));
-            lines.push(Line::from(vec![
-                span("resposta  ", DIM),
-                bold(shown.answer(), YELLOW),
-            ]));
+        let mut lines = Vec::new();
+        match &app.outgoing {
+            // o que acabou de sair fica um instante na tela enquanto se desfaz
+            Some(out) => {
+                lines.push(Line::raw(""));
+                lines.push(Line::raw(""));
+                let c = if out.hit { GREEN } else { RED };
+                lines.push(Line::from(bold(out.ch.target, c)));
+            }
+            None => {
+                lines.push(Line::from(if edit {
+                    vec![bold("✎ EDITA", YELLOW), span("  deixa a linha assim:", DIM)]
+                } else {
+                    vec![bold("▸ DIGITA", CYAN)]
+                }));
+                lines.push(Line::raw(""));
+                lines.push(target_line(&current, g.line.chars(), edit));
+                if edit {
+                    lines.push(Line::raw(""));
+                    lines.push(recipe_line(&current, &g.credited));
+                }
+            }
+        }
+        lines.push(Line::raw(""));
+        let next: Vec<&Challenge> = g.run.iter().skip(g.index + 1).take(2).collect();
+        if !next.is_empty() {
+            lines.push(Line::from(span("a seguir", Rgb(70, 75, 102))));
+            for n in next {
+                let mark = if n.edit.is_some() { "✎ " } else { "  " };
+                lines.push(Line::from(span(
+                    format!("{mark}{}", n.target),
+                    Rgb(70, 75, 102),
+                )));
+            }
         }
         frame.render_widget(
-            Paragraph::new(lines).wrap(Wrap { trim: true }),
-            panel_inner(l.challenge),
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            target_inner,
         );
-
-        let mut files = Vec::new();
-        for name in shown.files {
-            files.push(Line::from(vec![span("▍", CYAN), bold(*name, CYAN)]));
-            files.extend(
-                challenges::file(name)
-                    .lines()
-                    .map(|row| Line::from(span(format!("  {row}"), DIM))),
-            );
-        }
-        if files.is_empty() {
-            files.push(Line::from(span("(nenhum arquivo)", DIM)));
-        }
-        frame.render_widget(Paragraph::new(files), panel_inner(l.files));
     }
 
+    moves_panel(frame, l, app, &current);
+
     // tempo
-    if g.banner > 0.0 {
+    if g.banner > 0.0 || g.paused {
         timer_bar(frame.buffer_mut(), l.timer, 1.0, DIM);
-    } else if g.retry {
-        timer_bar(frame.buffer_mut(), l.timer, 0.0, DIM);
-        let label = Line::from(span(" sem tempo · sem pontos nesse ", DIM)).centered();
-        frame.render_widget(Paragraph::new(label), l.timer);
     } else {
         let f = g.time_frac();
         timer_bar(
@@ -312,45 +405,37 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     }
 
     // linha de comando
-    let border = if g.retry {
-        YELLOW
-    } else if g.combo == 0 {
-        GREEN
-    } else {
-        combo
-    };
+    let border = if g.combo == 0 { GREEN } else { combo };
     let input = panel(" shell ", border);
     let inner = input.inner(l.input);
     frame.render_widget(input, l.input);
-    let mut spans = vec![
-        bold("$ ", GREEN),
-        span(visible_input(&g.input, inner), TEXT),
-    ];
-    if (app.time * 2.5).fract() < 0.6 {
-        spans.push(span("▌", border));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    draw_line(frame.buffer_mut(), inner, app, border);
 
     // o que aconteceu
     let feedback = match &g.feedback {
-        Feedback::None => Line::from(span("digita o comando e aperta Enter", DIM)),
+        Feedback::None => Line::from(span(
+            "digita e dá Enter · os atalhos do bash valem combo",
+            DIM,
+        )),
         Feedback::Hit {
             points,
             crit,
+            clean,
             milestone,
-            lesson,
         } => {
             let mut spans = vec![bold(format!("+{}", thousands(*points)), combo)];
             if *crit {
                 spans.push(bold("  CRÍTICO!", YELLOW));
             }
+            if *clean {
+                spans.push(bold("  LIMPO", GREEN));
+            }
             if let Some(n) = milestone {
                 spans.push(bold(format!("  COMBO x{n}!"), MAGENTA));
             }
-            spans.push(span(format!("   {lesson}"), DIM));
             Line::from(spans)
         }
-        Feedback::Miss { answer, timeout } => Line::from(vec![
+        Feedback::Miss { target, timeout } => Line::from(vec![
             bold(
                 if *timeout {
                     "✗ tempo esgotado"
@@ -360,17 +445,12 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
                 RED,
             ),
             span("  era: ", DIM),
-            bold(*answer, YELLOW),
-            span("  · digita ela pra seguir", DIM),
-        ]),
-        Feedback::Retyped { lesson } => Line::from(vec![
-            bold("✓ isso", GREEN),
-            span(format!("   {lesson}"), DIM),
+            bold(*target, YELLOW),
         ]),
     };
     frame.render_widget(Paragraph::new(feedback), l.feedback);
 
-    let help = "Enter envia · Ctrl+U limpa · Ctrl+W apaga palavra · Esc menu";
+    let help = "Enter roda · Esc pausa · Ctrl+C sai";
     frame.render_widget(
         Paragraph::new(Line::from(span(help, DIM)).centered()),
         l.footer,
@@ -386,13 +466,121 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             .style(Style::new().bg(PANEL.color()));
         let inner = block.inner(r);
         frame.render_widget(block, r);
-        let lines = vec![
+        let mut lines = vec![
             Line::from(bold(format!("NÍVEL {}", current.level + 1), MAGENTA)).centered(),
             Line::from(bold(level.name, CYAN)).centered(),
             Line::from(span(level.tagline, DIM)).centered(),
         ];
+        if g.banner_life {
+            lines.push(Line::from(bold("+1 vida ♥", RED)).centered());
+        }
         frame.render_widget(Paragraph::new(lines), inner);
     }
+
+    if g.paused {
+        let r = centered(l.target.union(l.moves), 40, 6);
+        frame.render_widget(Clear, r);
+        let block = Block::bordered()
+            .border_type(BorderType::Thick)
+            .border_style(Style::new().fg(CYAN.color()))
+            .style(Style::new().bg(PANEL.color()));
+        let inner = block.inner(r);
+        frame.render_widget(block, r);
+        let lines = vec![
+            Line::from(bold("PAUSA", CYAN)).centered(),
+            Line::raw(""),
+            Line::from(span("Enter ou Esc volta", TEXT)).centered(),
+            Line::from(span("q sai pro menu", DIM)).centered(),
+        ];
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+}
+
+/// O `$ ` e a linha: o trecho que não bate com o alvo fica vermelho e o
+/// cursor é um bloco piscando em cima da letra.
+fn draw_line(buf: &mut Buffer, inner: Rect, app: &App, cursor_color: Rgb) {
+    let g = &app.game;
+    let chars = g.line.chars();
+    let cursor = g.line.cursor();
+    let room = inner.width.saturating_sub(3) as usize;
+    let view = view_start(chars.len(), cursor, room);
+    let (prefix, suffix) = game::matched(chars, g.current().target, g.is_edit());
+    let wrong = prefix..chars.len() - suffix;
+    buf.set_string(
+        inner.x,
+        inner.y,
+        "$ ",
+        Style::new().fg(GREEN.color()).add_modifier(Modifier::BOLD),
+    );
+    let blink_on = (app.time * 2.5).fract() < 0.6 && g.banner <= 0.0 && !g.paused;
+    for col in 0..=room {
+        let i = view + col;
+        let pos = Position::new(inner.x + 2 + col as u16, inner.y);
+        if !inner.contains(pos) {
+            break;
+        }
+        let Some(cell) = buf.cell_mut(pos) else {
+            break;
+        };
+        if let Some(&c) = chars.get(i) {
+            cell.set_char(c);
+            cell.fg = if wrong.contains(&i) { RED } else { TEXT }.color();
+            if wrong.contains(&i) {
+                cell.modifier.insert(Modifier::BOLD);
+            }
+        }
+        if i == cursor && blink_on {
+            cell.bg = cursor_color.color();
+            cell.fg = BG.color();
+        }
+        if i >= chars.len() && i != cursor {
+            break;
+        }
+    }
+}
+
+/// Painel de golpes: os da receita primeiro, acende quando usa.
+fn moves_panel(frame: &mut Frame, l: &PlayLayout, app: &App, current: &Challenge) {
+    let g = &app.game;
+    frame.render_widget(panel(" golpes ", BORDER), l.moves);
+    let inner = panel_inner(l.moves);
+    let recipe = current.binds();
+    let mut order: Vec<Bind> = recipe.clone();
+    order.extend(Bind::ALL.iter().filter(|b| !recipe.contains(b)));
+    let desc_w = (inner.width as usize).saturating_sub(1 + 7 + 4);
+    let lines: Vec<Line> = order
+        .iter()
+        .map(|&b| {
+            let since = app.time - app.bind_flash[b.index()];
+            let flash = (1.0 - since / 0.5).clamp(0.0, 1.0);
+            let in_recipe = recipe.contains(&b) && g.banner <= 0.0;
+            let done = g.credited.contains(&b);
+            let (mark, label_c, desc_c) = if done {
+                ("✓", GREEN, GREEN.lerp(DIM, 0.4))
+            } else if in_recipe {
+                ("▶", YELLOW, TEXT)
+            } else {
+                (" ", TEXT.lerp(DIM, 0.3), DIM)
+            };
+            let label_c = label_c.lerp(WHITE, flash);
+            let desc_c = desc_c.lerp(WHITE, flash * 0.7);
+            let desc: String = b.desc().chars().take(desc_w).collect();
+            let uses = g.bind_uses[b.index()];
+            let count = if uses > 0 {
+                format!("{uses:>3}")
+            } else {
+                "   ".into()
+            };
+            let fill = desc_w.saturating_sub(desc.chars().count());
+            Line::from(vec![
+                bold(mark, label_c),
+                bold(format!("{:<7}", b.label()), label_c),
+                span(format!("{desc}{}", " ".repeat(fill)), desc_c),
+                span(format!(" {count}"), DIM),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
@@ -403,7 +591,7 @@ pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
         1
     };
     let x = area.x + area.width.saturating_sub(bigtext::width(word, scale)) / 2;
-    let y = area.y + (area.height / 2).saturating_sub(6);
+    let y = area.y + (area.height / 2).saturating_sub(7);
     let t = app.time;
     bigtext::draw(frame.buffer_mut(), area, x, y, word, scale, |col| {
         if won {
@@ -415,6 +603,15 @@ pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
     });
     let g = &app.game;
     let blink = (t * 1.8).fract() < 0.65;
+    let binds: u32 = g.bind_uses.iter().sum();
+    let record = if g.new_record {
+        Line::from(bold(
+            "★ NOVO RECORDE ★",
+            YELLOW.lerp(WHITE, (t * 6.0).sin() * 0.5 + 0.5),
+        ))
+    } else {
+        Line::from(vec![span("recorde ", DIM), span(thousands(g.record), TEXT)])
+    };
     let lines = vec![
         Line::from(vec![
             span("pontos ", DIM),
@@ -422,9 +619,19 @@ pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
             span("   combo máximo ", DIM),
             bold(g.best_combo.to_string(), TEXT),
             span("   acertos ", DIM),
-            bold(format!("{}/{}", g.hits, CHALLENGES.len()), TEXT),
+            bold(format!("{}/{}", g.hits, g.run.len()), TEXT),
         ])
         .centered(),
+        Line::from(vec![
+            span("wpm ", DIM),
+            bold(g.wpm().to_string(), TEXT),
+            span("   precisão ", DIM),
+            bold(format!("{}%", g.accuracy()), TEXT),
+            span("   golpes ", DIM),
+            bold(binds.to_string(), TEXT),
+        ])
+        .centered(),
+        record.centered(),
         Line::raw(""),
         Line::from(if blink {
             bold("[ Enter ] de novo", YELLOW)
@@ -438,7 +645,7 @@ pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
         x: area.x,
         y: y + bigtext::HEIGHT + 2,
         width: area.width,
-        height: 4,
+        height: 6,
     }
     .intersection(area);
     frame.render_widget(Paragraph::new(lines), rect);
@@ -457,11 +664,15 @@ mod tests {
     }
 
     #[test]
-    fn long_input_shows_the_end() {
-        let inner = Rect::new(0, 0, 10, 1);
-        assert_eq!(visible_input("cat log.txt", inner), "log.txt");
-        assert_eq!(visible_input("cat", inner), "cat");
-        assert_eq!(visible_input("", inner), "");
+    fn view_keeps_cursor_visible() {
+        assert_eq!(view_start(5, 5, 10), 0);
+        assert_eq!(view_start(30, 30, 10), 21);
+        assert_eq!(view_start(30, 0, 10), 0);
+        let (len, room) = (40, 12);
+        for cursor in 0..=len {
+            let v = view_start(len, cursor, room);
+            assert!(cursor >= v && cursor < v + room, "cursor {cursor} fora");
+        }
     }
 
     #[test]
@@ -470,13 +681,7 @@ mod tests {
         for (dx, dy) in [(0, 0), (-2, -1), (2, 1)] {
             let l = layout(area, dx, dy);
             for r in [
-                l.hud,
-                l.challenge,
-                l.files,
-                l.timer,
-                l.input,
-                l.feedback,
-                l.footer,
+                l.hud, l.target, l.moves, l.timer, l.input, l.feedback, l.footer,
             ] {
                 assert!(area.contains(r.as_position()), "{r:?} fora da tela");
                 assert!(
@@ -484,7 +689,8 @@ mod tests {
                     "{r:?} vaza"
                 );
             }
-            assert!(l.challenge.height >= 6);
+            assert!(l.target.height >= 6);
+            assert!(input_room(&l) >= 50, "comando longo cabe na linha");
         }
     }
 }

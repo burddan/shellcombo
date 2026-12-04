@@ -1,12 +1,23 @@
-//! Regras do jogo: combo, pontos, vidas, tempo. Não desenha nada; devolve
-//! "deixas" (`Cue`) que o app transforma em efeito visual.
+//! Regras: digitar e editar comandos, combo, golpes, pontos, vidas, tempo.
+//! Não desenha nada; devolve "deixas" (`Cue`) que o app transforma em efeito.
 
-use crate::challenges::{CHALLENGES, Challenge};
+use crate::{
+    editor::{Bind, Change, Editor, Op},
+    juice::Rng,
+    levels::{self, Challenge},
+};
 
 pub const MAX_LIVES: u8 = 3;
 pub const BANNER_SECS: f32 = 1.6;
-/// Responder com pelo menos 60% do tempo sobrando é acerto crítico.
-pub const CRIT_FRAC: f32 = 0.6;
+/// Acertar com metade do tempo sobrando é crítico.
+pub const CRIT_FRAC: f32 = 0.5;
+const CRIT_BONUS: f32 = 1.5;
+/// Sem nenhuma letra errada no caminho.
+const CLEAN_BONUS: f32 = 1.2;
+/// Golpe da receita usado numa edição.
+const BIND_POINTS: f32 = 40.0;
+/// Errou a letra e consertou com Ctrl+W, Alt+Backspace ou Ctrl+U.
+const FIX_POINTS: f32 = 60.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -16,94 +27,169 @@ pub enum Screen {
     Won,
 }
 
+/// Uma tecla que chega na partida.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// Tecla comum: letra, setas, Backspace, Delete, Home, End.
+    Op(Op),
+    /// Atalho do readline: vale combo quando é golpe da receita.
+    Bind(Bind),
+    Enter,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Feedback {
     None,
     Hit {
         points: u64,
         crit: bool,
+        clean: bool,
         milestone: Option<u32>,
-        lesson: &'static str,
     },
     Miss {
-        answer: &'static str,
+        target: &'static str,
         timeout: bool,
-    },
-    Retyped {
-        lesson: &'static str,
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cue {
     Started,
-    /// Nível novo: mostra o banner (o desafio aparece quando ele some).
-    LevelUp,
-    /// Desafio novo na tela. `after_hit`: o anterior foi acertado de primeira.
+    /// Nível novo: mostra o banner. `life`: ganhou uma vida de volta.
+    LevelUp {
+        life: bool,
+    },
+    /// Desafio novo na tela. `after_hit`: o anterior foi acertado.
     Shown {
         after_hit: bool,
     },
+    /// Letra digitada. `ok`: bateu com o alvo.
+    Typed {
+        change: Change,
+        ok: bool,
+    },
+    /// Seta, Backspace, Delete: mexeu na linha sem golpe.
+    Edited {
+        change: Change,
+    },
+    /// Atalho usado. `credited`: era golpe da receita e somou combo.
+    Bind {
+        bind: Bind,
+        change: Change,
+        credited: bool,
+        milestone: bool,
+    },
+    /// Consertou um erro com golpe: somou combo.
+    Fixed {
+        bind: Bind,
+        milestone: bool,
+    },
+    /// `at`: o desafio acertado (o jogo já passou pro próximo).
     Hit {
-        solved: usize,
+        at: usize,
+        points: u64,
         crit: bool,
+        clean: bool,
         milestone: bool,
     },
     /// Errou ou o tempo acabou. `broke`: o combo que se perdeu.
     Miss {
+        at: usize,
         broke: u32,
+        timeout: bool,
     },
-    /// Errou de novo enquanto redigitava a resposta.
-    WrongAgain,
-    Retyped,
     GameOver,
     Won,
 }
 
 pub struct Game {
     pub screen: Screen,
+    pub paused: bool,
+    pub run: Vec<Challenge>,
     pub index: usize,
-    pub input: String,
-    /// O último comando enviado (o app solta as partículas de onde ele terminou).
-    pub last_input: String,
+    pub line: Editor,
     pub score: u64,
     pub combo: u32,
     pub best_combo: u32,
     pub lives: u8,
     pub hits: u32,
     pub time_left: f32,
-    /// Errou: tem que redigitar a resposta pra seguir, sem tempo e sem pontos.
-    pub retry: bool,
     pub banner: f32,
+    pub banner_life: bool,
     pub feedback: Feedback,
+    /// Golpes da receita já usados neste desafio (cada um vale uma vez).
+    pub credited: Vec<Bind>,
+    /// Nenhuma letra errada neste desafio.
+    pub clean: bool,
+    /// Já ganhou o bônus de conserto neste desafio.
+    pub fixed: bool,
+    pub bind_uses: [u32; Bind::ALL.len()],
+    pub keys_ok: u32,
+    pub keys_bad: u32,
+    /// Segundos jogando de fato (sem banner nem pausa), pra calcular o WPM.
+    pub active: f32,
+    pub record: u64,
+    pub new_record: bool,
+    rng: Rng,
 }
 
-impl Default for Game {
-    fn default() -> Self {
-        Self::new()
+/// Quanto do começo e do fim da linha já bate com o alvo. Digitando, só o
+/// começo conta (o fim vazio "bateria" com qualquer coisa).
+pub fn matched(line: &[char], target: &str, edit: bool) -> (usize, usize) {
+    let t: Vec<char> = target.chars().collect();
+    let prefix = line.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    if !edit {
+        return (prefix, 0);
     }
+    let room = line.len().min(t.len()) - prefix;
+    let suffix = line
+        .iter()
+        .rev()
+        .zip(t.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (prefix, suffix)
 }
 
 impl Game {
-    pub fn new() -> Self {
+    pub fn new(rng: Rng, record: u64) -> Self {
+        let mut rng = rng;
+        let run = levels::build_run(&mut rng);
         Self {
             screen: Screen::Title,
+            paused: false,
+            run,
             index: 0,
-            input: String::new(),
-            last_input: String::new(),
+            line: Editor::default(),
             score: 0,
             combo: 0,
             best_combo: 0,
             lives: MAX_LIVES,
             hits: 0,
             time_left: 0.0,
-            retry: false,
             banner: 0.0,
+            banner_life: false,
             feedback: Feedback::None,
+            credited: Vec::new(),
+            clean: true,
+            fixed: false,
+            bind_uses: [0; Bind::ALL.len()],
+            keys_ok: 0,
+            keys_bad: 0,
+            active: 0.0,
+            record,
+            new_record: false,
+            rng,
         }
     }
 
-    pub fn challenge(&self) -> &'static Challenge {
-        &CHALLENGES[self.index.min(CHALLENGES.len() - 1)]
+    pub fn current(&self) -> &Challenge {
+        &self.run[self.index.min(self.run.len() - 1)]
+    }
+
+    pub fn is_edit(&self) -> bool {
+        self.current().edit.is_some()
     }
 
     pub fn multiplier(&self) -> u32 {
@@ -111,108 +197,224 @@ impl Game {
     }
 
     pub fn time_frac(&self) -> f32 {
-        (self.time_left / self.challenge().time_limit()).clamp(0.0, 1.0)
+        (self.time_left / self.current().time_limit()).clamp(0.0, 1.0)
+    }
+
+    /// Palavras por minuto (5 letras = 1 palavra), só com letra certa.
+    pub fn wpm(&self) -> u32 {
+        if self.active < 2.0 {
+            return 0;
+        }
+        (self.keys_ok as f32 / 5.0 / (self.active / 60.0)).round() as u32
+    }
+
+    pub fn accuracy(&self) -> u32 {
+        let total = self.keys_ok + self.keys_bad;
+        if total == 0 {
+            return 100;
+        }
+        (self.keys_ok as f32 * 100.0 / total as f32).round() as u32
     }
 
     pub fn start(&mut self) -> Vec<Cue> {
+        let rng = Rng::from_seed(self.rng.next_u64());
         *self = Self {
             screen: Screen::Playing,
-            ..Self::new()
+            ..Self::new(rng, self.record)
         };
         let mut cues = vec![Cue::Started];
         self.load(&mut cues, None, false);
         cues
     }
 
+    pub fn toggle_pause(&mut self) {
+        if self.screen == Screen::Playing {
+            self.paused = !self.paused;
+        }
+    }
+
     fn load(&mut self, cues: &mut Vec<Cue>, prev_level: Option<usize>, after_hit: bool) {
-        self.input.clear();
-        self.retry = false;
-        self.time_left = self.challenge().time_limit();
-        if prev_level != Some(self.challenge().level) {
+        let ch = *self.current();
+        self.line.set(ch.start());
+        self.credited.clear();
+        self.clean = true;
+        self.fixed = false;
+        self.time_left = ch.time_limit();
+        if prev_level != Some(ch.level) {
+            // passar de nível devolve uma vida
+            let life = prev_level.is_some() && self.lives < MAX_LIVES;
+            if life {
+                self.lives += 1;
+            }
             self.banner = BANNER_SECS;
-            cues.push(Cue::LevelUp);
+            self.banner_life = life;
+            cues.push(Cue::LevelUp { life });
         } else {
             cues.push(Cue::Shown { after_hit });
         }
     }
 
     fn advance(&mut self, cues: &mut Vec<Cue>, after_hit: bool) {
-        let prev = self.challenge().level;
+        let prev = self.current().level;
         self.index += 1;
-        if self.index >= CHALLENGES.len() {
-            self.input.clear();
-            self.screen = Screen::Won;
-            cues.push(Cue::Won);
+        if self.index >= self.run.len() {
+            self.line.clear();
+            self.finish(Screen::Won, cues);
             return;
         }
         self.load(cues, Some(prev), after_hit);
     }
 
-    pub fn submit(&mut self) -> Vec<Cue> {
+    fn finish(&mut self, screen: Screen, cues: &mut Vec<Cue>) {
+        self.screen = screen;
+        self.paused = false;
+        if self.score > self.record {
+            self.record = self.score;
+            self.new_record = true;
+        }
+        cues.push(if screen == Screen::Won {
+            Cue::Won
+        } else {
+            Cue::GameOver
+        });
+    }
+
+    /// Sobe o combo. Devolve se passou de um múltiplo de 5 (o multiplicador subiu).
+    fn bump(&mut self, n: u32) -> bool {
+        let before = self.combo / 5;
+        self.combo += n;
+        self.best_combo = self.best_combo.max(self.combo);
+        self.combo / 5 > before
+    }
+
+    fn on_track(&self) -> bool {
+        self.current().target.starts_with(&self.line.text())
+    }
+
+    pub fn press(&mut self, input: Input) -> Vec<Cue> {
         let mut cues = Vec::new();
-        if self.screen != Screen::Playing || self.banner > 0.0 || self.input.trim().is_empty() {
+        if self.screen != Screen::Playing || self.paused || self.banner > 0.0 {
             return cues;
         }
-        let ch = self.challenge();
-        self.last_input = self.input.clone();
-        if ch.accepts(&self.input) {
-            if self.retry {
-                self.feedback = Feedback::Retyped { lesson: ch.lesson };
-                cues.push(Cue::Retyped);
-                self.advance(&mut cues, false);
-            } else {
-                self.combo += 1;
-                self.best_combo = self.best_combo.max(self.combo);
-                self.hits += 1;
-                let frac = self.time_frac();
-                let crit = frac >= CRIT_FRAC;
-                let base = 100.0 + 100.0 * frac;
-                let bonus = if crit { 1.5 } else { 1.0 };
-                let points = (base * self.multiplier() as f32 * bonus).round() as u64;
-                self.score += points;
-                let milestone = self.combo.is_multiple_of(5);
-                self.feedback = Feedback::Hit {
-                    points,
-                    crit,
-                    milestone: milestone.then_some(self.combo),
-                    lesson: ch.lesson,
-                };
-                cues.push(Cue::Hit {
-                    solved: self.index,
-                    crit,
-                    milestone,
-                });
-                self.advance(&mut cues, true);
+        match input {
+            Input::Enter => self.submit(&mut cues),
+            Input::Op(op) => {
+                let change = self.line.apply(op);
+                if let (Op::Insert(_), Some(_)) = (op, change.touched) {
+                    let (prefix, _) = matched(self.line.chars(), self.current().target, false);
+                    let ok = prefix > change.from;
+                    if ok {
+                        self.keys_ok += 1;
+                    } else {
+                        self.keys_bad += 1;
+                        self.clean = false;
+                    }
+                    cues.push(Cue::Typed { change, ok });
+                } else if change.did_something() {
+                    cues.push(Cue::Edited { change });
+                }
             }
-        } else if self.retry {
-            self.input.clear();
-            cues.push(Cue::WrongAgain);
-        } else {
-            self.input.clear();
-            self.miss(&mut cues, false);
+            Input::Bind(bind) => self.use_bind(bind, &mut cues),
         }
         cues
+    }
+
+    fn use_bind(&mut self, bind: Bind, cues: &mut Vec<Cue>) {
+        self.bind_uses[bind.index()] += 1;
+        let was_on_track = self.on_track();
+        let change = self.line.apply(bind.op());
+        let ch = *self.current();
+
+        let credited = ch.edit.is_some()
+            && change.did_something()
+            && ch.binds().contains(&bind)
+            && !self.credited.contains(&bind);
+        let mut milestone = false;
+        if credited {
+            self.credited.push(bind);
+            milestone = self.bump(1);
+            self.score += (BIND_POINTS * self.multiplier() as f32).round() as u64;
+        }
+        cues.push(Cue::Bind {
+            bind,
+            change,
+            credited,
+            milestone,
+        });
+
+        let fixer = matches!(bind, Bind::CtrlW | Bind::AltBackspace | Bind::CtrlU);
+        if fixer && ch.edit.is_none() && !self.fixed && !was_on_track && self.on_track() {
+            self.fixed = true;
+            let milestone = self.bump(1);
+            self.score += (FIX_POINTS * self.multiplier() as f32).round() as u64;
+            cues.push(Cue::Fixed { bind, milestone });
+        }
+    }
+
+    fn submit(&mut self, cues: &mut Vec<Cue>) {
+        let text = self.line.text();
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let ch = *self.current();
+        if text != ch.target {
+            self.miss(cues, false);
+            return;
+        }
+        self.hits += 1;
+        let milestone = self.bump(1);
+        let frac = self.time_frac();
+        let crit = frac >= CRIT_FRAC;
+        let clean = self.clean;
+        let mut points = ch.base_points() * (1.0 + frac) * self.multiplier() as f32;
+        if crit {
+            points *= CRIT_BONUS;
+        }
+        if clean {
+            points *= CLEAN_BONUS;
+        }
+        let points = points.round() as u64;
+        self.score += points;
+        self.feedback = Feedback::Hit {
+            points,
+            crit,
+            clean,
+            milestone: milestone.then_some(self.combo),
+        };
+        cues.push(Cue::Hit {
+            at: self.index,
+            points,
+            crit,
+            clean,
+            milestone,
+        });
+        self.advance(cues, true);
     }
 
     fn miss(&mut self, cues: &mut Vec<Cue>, timeout: bool) {
         let broke = self.combo;
         self.combo = 0;
         self.lives = self.lives.saturating_sub(1);
-        self.retry = true;
         self.feedback = Feedback::Miss {
-            answer: self.challenge().answer(),
+            target: self.current().target,
             timeout,
         };
-        cues.push(Cue::Miss { broke });
+        cues.push(Cue::Miss {
+            at: self.index,
+            broke,
+            timeout,
+        });
         if self.lives == 0 {
-            self.screen = Screen::GameOver;
-            cues.push(Cue::GameOver);
+            self.finish(Screen::GameOver, cues);
+        } else {
+            self.advance(cues, false);
         }
     }
 
     pub fn tick(&mut self, dt: f32) -> Vec<Cue> {
         let mut cues = Vec::new();
-        if self.screen != Screen::Playing {
+        if self.screen != Screen::Playing || self.paused {
             return cues;
         }
         if self.banner > 0.0 {
@@ -223,72 +425,69 @@ impl Game {
             }
             return cues;
         }
-        if !self.retry {
-            self.time_left -= dt;
-            if self.time_left <= 0.0 {
-                self.time_left = 0.0;
-                self.input.clear();
-                self.miss(&mut cues, true);
-            }
+        self.active += dt;
+        self.time_left -= dt;
+        if self.time_left <= 0.0 {
+            self.time_left = 0.0;
+            self.miss(&mut cues, true);
         }
         cues
     }
+}
 
-    pub fn type_char(&mut self, c: char) {
-        if self.screen == Screen::Playing && self.input.chars().count() < 80 {
-            self.input.push(c);
-        }
-    }
-
-    pub fn backspace(&mut self) {
-        self.input.pop();
-    }
-
-    /// Ctrl+U, igual no bash.
-    pub fn clear_line(&mut self) {
-        self.input.clear();
-    }
-
-    /// Ctrl+W, igual no bash: apaga a palavra antes do cursor.
-    pub fn delete_word(&mut self) {
-        let trimmed = self.input.trim_end().len();
-        self.input.truncate(trimmed);
-        while let Some(c) = self.input.chars().last() {
-            if c == ' ' {
-                break;
-            }
-            self.input.pop();
-        }
-    }
+/// Quantos desafios a partida tem (pra tela de título e de fim).
+pub fn run_length() -> usize {
+    levels::run_length()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::levels::{Edit, Step};
 
-    fn playing() -> Game {
-        let mut g = Game::new();
+    fn game() -> Game {
+        let mut g = Game::new(Rng::from_seed(1), 0);
         g.start();
-        g.tick(BANNER_SECS + 0.1);
         g
     }
 
-    fn answer(g: &mut Game, text: &str) -> Vec<Cue> {
-        g.input = text.to_string();
-        g.submit()
+    /// Partida com os desafios escolhidos, já sem banner.
+    fn with(run: Vec<Challenge>) -> Game {
+        let mut g = game();
+        g.run = run;
+        g.index = 0;
+        let level = g.current().level;
+        g.load(&mut Vec::new(), Some(level), false);
+        g.banner = 0.0;
+        g
     }
 
+    fn typing(level: usize, target: &'static str) -> Challenge {
+        Challenge {
+            level,
+            target,
+            edit: None,
+        }
+    }
+
+    fn type_str(g: &mut Game, s: &str) -> Vec<Cue> {
+        s.chars()
+            .flat_map(|c| g.press(Input::Op(Op::Insert(c))))
+            .collect()
+    }
+
+    static SUDO: Edit = Edit {
+        start: "cat log.txt",
+        target: "sudo cat log.txt",
+        steps: &[Step::K(Bind::CtrlA), Step::T("sudo ")],
+    };
+
     #[test]
-    fn start_shows_level_banner_then_challenge() {
-        let mut g = Game::new();
-        let cues = g.start();
-        assert_eq!(cues, vec![Cue::Started, Cue::LevelUp]);
+    fn start_shows_banner_and_ignores_keys_meanwhile() {
+        let mut g = game();
         assert!(g.banner > 0.0);
-        assert!(
-            answer(&mut g, "echo ola mundo").is_empty(),
-            "não vale responder com o banner na tela"
-        );
-        g.input.clear();
+        assert!(g.press(Input::Op(Op::Insert('l'))).is_empty());
+        assert!(g.line.is_empty());
         assert_eq!(
             g.tick(BANNER_SECS + 0.1),
             vec![Cue::Shown { after_hit: false }]
@@ -296,89 +495,206 @@ mod tests {
     }
 
     #[test]
-    fn fast_hit_is_crit_and_builds_combo() {
-        let mut g = playing();
-        let cues = answer(&mut g, "echo ola mundo");
-        assert_eq!(
-            cues[0],
-            Cue::Hit {
-                solved: 0,
-                crit: true,
-                milestone: false
-            }
+    fn typing_the_command_is_a_clean_crit_hit() {
+        let mut g = with(vec![typing(0, "ls -la"), typing(0, "pwd")]);
+        let cues = type_str(&mut g, "ls -la");
+        assert!(
+            cues.iter()
+                .all(|c| matches!(c, Cue::Typed { ok: true, .. }))
         );
+        let cues = g.press(Input::Enter);
+        let Cue::Hit {
+            points,
+            crit,
+            clean,
+            ..
+        } = cues[0]
+        else {
+            panic!("{cues:?}")
+        };
+        assert!(crit && clean);
+        let ch = typing(0, "ls -la");
+        let expected = (ch.base_points() * 2.0 * CRIT_BONUS * CLEAN_BONUS).round() as u64;
+        assert_eq!(points, expected);
+        assert_eq!((g.combo, g.index, g.hits), (1, 1, 1));
         assert_eq!(cues[1], Cue::Shown { after_hit: true });
-        assert_eq!(g.combo, 1);
-        assert_eq!(g.index, 1);
-        assert_eq!(g.score, 300, "(100 + 100) x1 x1.5");
     }
 
     #[test]
-    fn miss_costs_a_life_and_needs_retype() {
-        let mut g = playing();
-        answer(&mut g, "echo ola mundo");
-        let cues = answer(&mut g, "echo errado");
-        assert_eq!(cues, vec![Cue::Miss { broke: 1 }]);
-        assert_eq!((g.combo, g.lives, g.retry), (0, 2, true));
-        assert_eq!(answer(&mut g, "echo errado de novo"), vec![Cue::WrongAgain]);
-        assert_eq!(g.lives, 2, "errar no redigitar não tira vida");
-        let score = g.score;
-        let cues = answer(&mut g, "echo shell > nota.txt");
-        assert_eq!(cues[0], Cue::Retyped);
-        assert_eq!(g.score, score, "redigitar não dá ponto");
-        assert!(!g.retry);
+    fn typo_is_counted_and_ctrl_w_fix_is_combo() {
+        let mut g = with(vec![typing(0, "cd ~/Downloads"), typing(0, "ls")]);
+        type_str(&mut g, "cd ~/Dwn");
+        assert!(!g.clean);
+        assert!(g.keys_bad >= 1);
+        let cues = g.press(Input::Bind(Bind::CtrlW));
+        assert!(
+            cues.iter().any(|c| matches!(c, Cue::Fixed { .. })),
+            "{cues:?}"
+        );
+        assert_eq!(g.combo, 1);
+        // o mesmo conserto de novo não vale outra vez
+        type_str(&mut g, "x");
+        let cues = g.press(Input::Bind(Bind::CtrlW));
+        assert!(!cues.iter().any(|c| matches!(c, Cue::Fixed { .. })));
+        type_str(&mut g, "~/Downloads");
+        let cues = g.press(Input::Enter);
+        assert!(matches!(cues[0], Cue::Hit { clean: false, .. }));
+        assert_eq!(g.combo, 2);
+    }
+
+    #[test]
+    fn edit_recipe_binds_are_combo_once_each() {
+        let edit = Challenge {
+            level: 2,
+            target: SUDO.target,
+            edit: Some(&SUDO),
+        };
+        let mut g = with(vec![edit, typing(2, "ls")]);
+        assert_eq!(g.line.text(), "cat log.txt");
+        // golpe fora da receita funciona mas não vale combo
+        let cues = g.press(Input::Bind(Bind::CtrlB));
+        assert!(matches!(
+            cues[0],
+            Cue::Bind {
+                credited: false,
+                ..
+            }
+        ));
+        let cues = g.press(Input::Bind(Bind::CtrlA));
+        assert!(matches!(cues[0], Cue::Bind { credited: true, .. }));
+        assert_eq!(g.combo, 1);
+        // no lugar e repetido: não vale de novo
+        let cues = g.press(Input::Bind(Bind::CtrlA));
+        assert!(matches!(
+            cues[0],
+            Cue::Bind {
+                credited: false,
+                ..
+            }
+        ));
+        type_str(&mut g, "sudo ");
+        assert!(g.clean, "digitar no meio da linha certo não é erro");
+        let cues = g.press(Input::Enter);
+        assert!(matches!(cues[0], Cue::Hit { .. }), "{cues:?}");
+        assert_eq!(g.combo, 2);
+        assert_eq!(g.bind_uses[Bind::CtrlA.index()], 2);
+    }
+
+    #[test]
+    fn wrong_enter_is_a_miss_and_moves_on() {
+        let mut g = with(vec![typing(0, "ls"), typing(0, "pwd"), typing(0, "cd")]);
+        type_str(&mut g, "ls");
+        g.press(Input::Enter);
+        type_str(&mut g, "pdw");
+        let cues = g.press(Input::Enter);
+        assert!(matches!(
+            cues[0],
+            Cue::Miss {
+                at: 1,
+                broke: 1,
+                timeout: false
+            }
+        ));
+        assert_eq!((g.combo, g.lives, g.index), (0, MAX_LIVES - 1, 2));
+        assert!(g.line.is_empty());
+        assert!(matches!(g.feedback, Feedback::Miss { target: "pwd", .. }));
+    }
+
+    #[test]
+    fn empty_enter_does_nothing() {
+        let mut g = with(vec![typing(0, "ls")]);
+        assert!(g.press(Input::Enter).is_empty());
+        assert_eq!(g.lives, MAX_LIVES);
     }
 
     #[test]
     fn timeout_is_a_miss() {
-        let mut g = playing();
-        g.input = "echo ol".into();
-        let cues = g.tick(g.challenge().time_limit() + 0.1);
-        assert_eq!(cues, vec![Cue::Miss { broke: 0 }]);
-        assert!(g.input.is_empty());
-        assert!(matches!(g.feedback, Feedback::Miss { timeout: true, .. }));
+        let mut g = with(vec![typing(0, "ls"), typing(0, "pwd")]);
+        type_str(&mut g, "l");
+        let cues = g.tick(g.current().time_limit() + 0.1);
+        assert!(matches!(
+            cues[0],
+            Cue::Miss {
+                at: 0,
+                broke: 0,
+                timeout: true
+            }
+        ));
+        assert_eq!(g.index, 1);
     }
 
     #[test]
-    fn three_misses_is_game_over() {
-        let mut g = playing();
+    fn three_misses_is_game_over_and_sets_record() {
+        let mut g = with(vec![typing(0, "ls"); 5]);
+        type_str(&mut g, "ls");
+        g.press(Input::Enter);
         for _ in 0..3 {
-            answer(&mut g, "nada");
-            g.retry = false;
+            type_str(&mut g, "x");
+            g.press(Input::Enter);
         }
         assert_eq!(g.screen, Screen::GameOver);
+        assert!(g.new_record && g.record == g.score && g.score > 0);
     }
 
     #[test]
-    fn clearing_everything_wins() {
-        let mut g = playing();
-        for ch in CHALLENGES {
+    fn clearing_the_run_wins_and_level_up_gives_a_life() {
+        let mut g = game();
+        g.tick(BANNER_SECS + 0.1);
+        let mut lost = false;
+        let mut got_life = false;
+        while g.screen == Screen::Playing {
             g.banner = 0.0;
-            answer(&mut g, ch.answers[0]);
+            let target = g.current().target;
+            if !lost {
+                // erra o primeiro pra ter vida pra ganhar de volta
+                type_str(&mut g, "x");
+                g.press(Input::Enter);
+                lost = true;
+                continue;
+            }
+            g.line.clear();
+            type_str(&mut g, target);
+            let cues = g.press(Input::Enter);
+            got_life |= cues.contains(&Cue::LevelUp { life: true });
         }
         assert_eq!(g.screen, Screen::Won);
-        assert_eq!(g.hits as usize, CHALLENGES.len());
-        assert_eq!(g.best_combo as usize, CHALLENGES.len());
+        assert!(got_life);
+        assert_eq!(g.lives, MAX_LIVES);
+        assert_eq!(g.hits as usize, run_length() - 1);
+    }
+
+    #[test]
+    fn pause_freezes_time_and_keys() {
+        let mut g = with(vec![typing(0, "ls")]);
+        let t = g.time_left;
+        g.toggle_pause();
+        g.tick(5.0);
+        assert!(g.press(Input::Op(Op::Insert('l'))).is_empty());
+        assert_eq!(g.time_left, t);
+        g.toggle_pause();
+        g.tick(0.5);
+        assert!(g.time_left < t);
     }
 
     #[test]
     fn multiplier_grows_every_five() {
-        let mut g = playing();
+        let mut g = game();
         g.combo = 4;
         assert_eq!(g.multiplier(), 1);
-        g.combo = 5;
+        assert!(g.bump(1));
         assert_eq!(g.multiplier(), 2);
         g.combo = 12;
         assert_eq!(g.multiplier(), 3);
     }
 
     #[test]
-    fn ctrl_w_deletes_last_word() {
-        let mut g = playing();
-        g.input = "grep ERRO log.txt  ".into();
-        g.delete_word();
-        assert_eq!(g.input, "grep ERRO ");
-        g.delete_word();
-        assert_eq!(g.input, "grep ");
+    fn matched_finds_prefix_and_suffix() {
+        let line: Vec<char> = "cat log.txt".chars().collect();
+        assert_eq!(matched(&line, "sudo cat log.txt", true), (0, 11));
+        assert_eq!(matched(&line, "cat log.md", true), (8, 0));
+        let line: Vec<char> = "ls -lla".chars().collect();
+        assert_eq!(matched(&line, "ls -la", true), (5, 1));
+        let line: Vec<char> = "cd .".chars().collect();
+        assert_eq!(matched(&line, "cd ..", false), (4, 0));
     }
 }

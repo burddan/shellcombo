@@ -1,8 +1,10 @@
 mod app;
 mod bigtext;
-mod challenges;
+mod editor;
 mod game;
 mod juice;
+mod levels;
+mod record;
 mod ui;
 
 use std::{
