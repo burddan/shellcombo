@@ -60,11 +60,26 @@ animação de mola, código mais fácil; mas glitch e partícula têm que ser fe
 Os desafios rodam num **sistema de arquivos falso embutido**, então o jogo funciona igual
 no Windows e no Gentoo, e treina o shell dentro do próprio shell.
 
-## Próximo passo
+## Status
 
-Esqueleto em Rust:
+Esqueleto jogável pronto (03/12/2026):
 
-- [ ] tela de digitação
-- [ ] contador de combo
-- [ ] screen shake no erro
-- [ ] explosão de partículas no acerto
+- [x] tela de digitação
+- [x] contador de combo
+- [x] screen shake no erro
+- [x] explosão de partículas no acerto
+
+Também entrou: banner de nível, acerto crítico com hit-stop, vidas, modo de
+redigitar a resposta, título com brasas subindo e tela de vitória com fogos.
+
+**Decisão:** o `fx::explode` do tachyonfx foi testado e descartado. Os blocos `▓░`
+que ele joga no destino explodem de novo, em cadeia, e enchem o painel. No lugar
+dele, o desafio acertado fica verde e se desfaz (`dissolve`), e cada letra solta
+uma faísca do sistema de partículas próprio (`src/juice.rs`).
+
+## Próximos passos
+
+- [ ] interpretador de verdade no sistema de arquivos falso: aceitar qualquer comando que dê a saída certa, não só a lista de respostas
+- [ ] som com rodio
+- [ ] mais comandos: sed, sort, uniq, cut, find, xargs
+- [ ] recorde salvo em arquivo
