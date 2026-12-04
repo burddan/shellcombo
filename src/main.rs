@@ -4,8 +4,12 @@ mod editor;
 mod game;
 mod juice;
 mod levels;
+mod nvim;
 mod record;
 mod ui;
+mod vim;
+mod vimlevels;
+mod vimui;
 
 use std::{
     io,

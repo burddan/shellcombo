@@ -57,3 +57,14 @@ pub fn load_practice() -> Option<Vec<String>> {
 pub fn save_practice(labels: &[&str]) {
     write("treino", &labels.join(" "));
 }
+
+/// Recorde do modo vim (separado: é outro jogo).
+pub fn load_vim() -> u64 {
+    read("recorde-vim")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn save_vim(score: u64) {
+    write("recorde-vim", &score.to_string());
+}

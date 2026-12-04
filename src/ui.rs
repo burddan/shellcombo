@@ -20,6 +20,7 @@ use crate::{
         self, BG, BORDER, CYAN, DIM, GREEN, MAGENTA, PANEL, RED, Rgb, TEXT, TRACK, WHITE, YELLOW,
     },
     levels::{self, Challenge, LEVELS, Step},
+    vimlevels,
 };
 
 pub const MIN_W: u16 = 70;
@@ -140,18 +141,18 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-fn span<'a>(text: impl Into<Cow<'a, str>>, c: Rgb) -> Span<'a> {
+pub(crate) fn span<'a>(text: impl Into<Cow<'a, str>>, c: Rgb) -> Span<'a> {
     Span::styled(text, Style::new().fg(c.color()))
 }
 
-fn bold<'a>(text: impl Into<Cow<'a, str>>, c: Rgb) -> Span<'a> {
+pub(crate) fn bold<'a>(text: impl Into<Cow<'a, str>>, c: Rgb) -> Span<'a> {
     Span::styled(
         text,
         Style::new().fg(c.color()).add_modifier(Modifier::BOLD),
     )
 }
 
-fn panel(title: impl Into<Cow<'static, str>>, border: Rgb) -> Block<'static> {
+pub(crate) fn panel(title: impl Into<Cow<'static, str>>, border: Rgb) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border.color()))
@@ -159,7 +160,7 @@ fn panel(title: impl Into<Cow<'static, str>>, border: Rgb) -> Block<'static> {
 }
 
 /// Barra de tempo com blocos de oitavo: anda suave, não pula de célula em célula.
-fn timer_bar(buf: &mut Buffer, area: Rect, frac: f32, color: Rgb) {
+pub(crate) fn timer_bar(buf: &mut Buffer, area: Rect, frac: f32, color: Rgb) {
     const EIGHTHS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
     let total = area.width as f32 * frac.clamp(0.0, 1.0);
     let full = total.floor() as u16;
@@ -191,7 +192,7 @@ pub fn too_small(frame: &mut Frame, area: Rect) {
 }
 
 /// `velocidade  ◀ normal ▶`, com a cor da velocidade; pisca quando muda.
-fn speed_line(app: &App, label: &'static str) -> Line<'static> {
+pub(crate) fn speed_line(app: &App, label: &'static str) -> Line<'static> {
     let g = &app.game;
     let colors = [MAGENTA, GREEN, CYAN, TEXT, YELLOW, RED];
     let flash = (1.0 - (app.time - app.speed_flash) / 0.4).clamp(0.0, 1.0);
@@ -221,7 +222,11 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         CYAN.lerp(MAGENTA, k).color()
     });
     let blink = (t * 1.8).fract() < 0.65;
-    let record = app.game.record;
+    let record = if app.menu == 2 {
+        app.game.vim_record
+    } else {
+        app.game.record
+    };
     // as duas opções com a mesma largura, pra ficarem alinhadas no centro
     let item = |i: usize, name: &'static str, desc: String| -> Line<'static> {
         let on = app.menu == i;
@@ -254,7 +259,18 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
             "TREINO",
             "escolhe os golpes · sem vida, sem relógio".into(),
         ),
-        Line::raw(""),
+        item(
+            2,
+            "VIM",
+            format!(
+                "neovim de verdade · {} desafios · py rs c sh",
+                vimlevels::vim_run_length()
+            ),
+        ),
+        match &app.vim_error {
+            Some(e) if t - app.vim_err_at < 5.0 => Line::from(bold(e.clone(), RED)).centered(),
+            _ => Line::raw(""),
+        },
         speed_line(app, "velocidade  ").centered(),
         Line::from(if record > 0 {
             vec![span("recorde ", DIM), bold(thousands(record), YELLOW)]
@@ -269,7 +285,7 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         x: area.x,
         y: y + bigtext::HEIGHT + 2,
         width: area.width,
-        height: 9,
+        height: 10,
     }
     .intersection(area);
     frame.render_widget(Paragraph::new(lines), rect);
@@ -404,7 +420,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             ]),
             Line::from(vec![
                 span("RECORDE  ", DIM),
-                span(pad(thousands(g.record.max(g.score)), 9), TEXT),
+                span(pad(thousands(g.best().max(g.score)), 9), TEXT),
                 span("VEL  ", DIM),
                 span(g.speed_name(), TEXT),
             ]),
@@ -522,6 +538,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             crit,
             clean,
             milestone,
+            ..
         } => {
             let mut spans = vec![bold(format!("+{}", thousands(*points)), combo)];
             if *crit {
@@ -942,15 +959,25 @@ pub fn end_screen(frame: &mut Frame, area: Rect, app: &App, won: bool) {
             bold(format!("{}/{}", g.hits, g.run.len()), TEXT),
         ])
         .centered(),
-        Line::from(vec![
-            span("wpm ", DIM),
-            bold(g.wpm().to_string(), TEXT),
-            span("   precisão ", DIM),
-            bold(format!("{}%", g.accuracy()), TEXT),
-            span("   golpes ", DIM),
-            bold(binds.to_string(), TEXT),
-        ])
-        .centered(),
+        if g.vim_mode() {
+            Line::from(vec![
+                span("comandos ", DIM),
+                bold(g.vim_cmds.to_string(), TEXT),
+                span("   no par ", DIM),
+                bold(format!("{}/{}", g.pars, g.hits), TEXT),
+            ])
+            .centered()
+        } else {
+            Line::from(vec![
+                span("wpm ", DIM),
+                bold(g.wpm().to_string(), TEXT),
+                span("   precisão ", DIM),
+                bold(format!("{}%", g.accuracy()), TEXT),
+                span("   golpes ", DIM),
+                bold(binds.to_string(), TEXT),
+            ])
+            .centered()
+        },
         record.centered(),
         Line::raw(""),
         Line::from(if blink {

@@ -20,6 +20,8 @@ use crate::{
     },
     levels::Challenge,
     record, ui,
+    vim::{self, VimKey},
+    vimui,
 };
 
 /// Quanto tempo o comando que acabou de sair fica na tela se desfazendo.
@@ -78,6 +80,12 @@ pub struct App {
     pub pick: usize,
     /// Quando tentou treinar sem golpe nenhum (pra piscar o aviso).
     pub empty_flash: f32,
+    /// Por que o modo vim não abriu (sem nvim), pra mostrar no título.
+    pub vim_error: Option<String>,
+    /// Quando veio o último erro (do título ou do nvim na partida).
+    pub vim_err_at: f32,
+    /// Último comando vim que terminou, e quando (aparece na barra de status).
+    pub last_cmd: Option<(String, f32)>,
     pub quit: bool,
     spawn_timer: f32,
 }
@@ -86,6 +94,31 @@ impl Default for App {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Tecla → tecla do vim. Tudo vai pro nvim, inclusive Esc e Ctrl+C.
+fn vim_key_for(key: KeyEvent) -> Option<VimKey> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    Some(match key.code {
+        KeyCode::Enter => VimKey::Enter,
+        KeyCode::Esc => VimKey::Esc,
+        KeyCode::Backspace => VimKey::Backspace,
+        KeyCode::Tab => VimKey::Tab,
+        KeyCode::Delete => VimKey::Delete,
+        KeyCode::Left => VimKey::Left,
+        KeyCode::Right => VimKey::Right,
+        KeyCode::Up => VimKey::Up,
+        KeyCode::Down => VimKey::Down,
+        KeyCode::Home => VimKey::Home,
+        KeyCode::End => VimKey::End,
+        // Ctrl+Alt é o AltGr de teclado ABNT no Windows: vira letra.
+        KeyCode::Char(c) if ctrl && alt => VimKey::Char(c),
+        KeyCode::Char(c) if ctrl => VimKey::Ctrl(c),
+        KeyCode::Char(c) if alt => VimKey::Alt(c),
+        KeyCode::Char(c) => VimKey::Char(c),
+        _ => return None,
+    })
 }
 
 /// Tecla → o que ela faz na partida.
@@ -134,6 +167,7 @@ impl App {
                 if let Some(i) = SPEEDS.iter().position(|s| Some(s.name) == saved.as_deref()) {
                     g.speed = i;
                 }
+                g.vim_record = record::load_vim();
                 g.practice = match record::load_practice() {
                     Some(labels) => Bind::ALL
                         .into_iter()
@@ -159,6 +193,9 @@ impl App {
             menu: 0,
             pick: Bind::CtrlB.index(),
             empty_flash: -10.0,
+            vim_error: None,
+            vim_err_at: -10.0,
+            last_cmd: None,
             quit: false,
             spawn_timer: 0.0,
         }
@@ -217,6 +254,11 @@ impl App {
             Screen::Title => ui::title(frame, area, self),
             Screen::PracticeSetup => ui::practice_setup(frame, area, self),
             Screen::Summary => ui::summary(frame, area, self),
+            Screen::Playing if self.game.vim_mode() => {
+                let l = vimui::layout(area, dx, dy);
+                vimui::playing(frame, &l, self);
+                protect = vec![ui::panel_inner(l.input), ui::panel_inner(l.target)];
+            }
             Screen::Playing => {
                 let l = ui::layout(area, dx, dy);
                 let line = &self.game.line;
@@ -248,19 +290,25 @@ impl App {
 
     pub fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && key.code == KeyCode::Char('c') {
+        // no vim o Ctrl+C é do nvim (sai do insert): o jogo fecha pela pausa
+        let vim_live =
+            self.game.screen == Screen::Playing && self.game.vim_mode() && !self.game.paused;
+        if ctrl && key.code == KeyCode::Char('c') && !vim_live {
             self.quit = true;
             return;
         }
         match self.game.screen {
             Screen::Title => match key.code {
                 KeyCode::Enter if self.menu == 0 => self.start(),
+                KeyCode::Enter if self.menu == 2 => self.start_vim(),
                 KeyCode::Enter | KeyCode::Char('t') => self.open_setup(),
-                KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Tab
-                | KeyCode::BackTab
-                | KeyCode::Char('j' | 'k') => self.menu ^= 1,
+                KeyCode::Char('v') => self.start_vim(),
+                KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
+                    self.menu = (self.menu + 2) % 3
+                }
+                KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
+                    self.menu = (self.menu + 1) % 3
+                }
                 KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
                 KeyCode::Left | KeyCode::Char('h' | '-') => self.change_speed(-1),
                 KeyCode::Right | KeyCode::Char('l' | '+' | '=') => self.change_speed(1),
@@ -268,6 +316,7 @@ impl App {
             },
             Screen::PracticeSetup => self.setup_key(key),
             Screen::GameOver | Screen::Won => match key.code {
+                KeyCode::Enter if self.game.vim_mode() => self.start_vim(),
                 KeyCode::Enter => self.start(),
                 KeyCode::Esc => self.back_to_title(),
                 _ => {}
@@ -293,6 +342,12 @@ impl App {
                 KeyCode::Right | KeyCode::Char('l' | '+' | '=') => self.change_speed(1),
                 _ => {}
             },
+            Screen::Playing if self.game.vim_mode() => {
+                if let Some(k) = vim_key_for(key) {
+                    let cues = self.game.press(Input::Vim(k));
+                    self.handle(cues);
+                }
+            }
             Screen::Playing => match key.code {
                 KeyCode::Esc => self.game.toggle_pause(),
                 // Ctrl+L limpa a tela no bash: aqui só passa a vassoura
@@ -398,12 +453,34 @@ impl App {
         self.freeze = 0.0;
         self.shown_score = 0.0;
         self.bind_flash = [-10.0; Bind::ALL.len()];
+        self.last_cmd = None;
     }
 
     fn start(&mut self) {
         self.reset();
         let cues = self.game.start();
         self.handle(cues);
+    }
+
+    /// Modo vim. Sem nvim instalado, avisa no título e fica lá.
+    fn start_vim(&mut self) {
+        self.menu = 2;
+        self.reset();
+        match self.game.start_vim() {
+            Ok(cues) => self.handle(cues),
+            Err(e) => {
+                self.vim_error = Some(e);
+                self.vim_err_at = self.time;
+            }
+        }
+    }
+
+    fn layout(&self) -> ui::PlayLayout {
+        if self.game.vim_mode() {
+            vimui::layout(self.size, 0, 0)
+        } else {
+            ui::layout(self.size, 0, 0)
+        }
     }
 
     fn start_practice(&mut self) {
@@ -428,7 +505,7 @@ impl App {
 
     fn handle(&mut self, cues: Vec<Cue>) {
         use Interpolation::*;
-        let l = ui::layout(self.size, 0, 0);
+        let l = self.layout();
         // onde o texto que pula pode nascer sem cobrir letra (nem as que estão caindo)
         let mut free_after = self.game.line.len();
         for cue in cues {
@@ -510,19 +587,26 @@ impl App {
                         left: OUTGOING_SECS,
                         color: GREEN,
                     });
-                    self.shatter_target(&l, ch.target, &[GREEN, GREEN, WHITE]);
-                    let len = ch.target.chars().count();
-                    let (x, y) = ui::target_cell(&l, len);
+                    self.shatter(&l, ch.target, &[GREEN, GREEN, WHITE]);
+                    let first = ch.target.split('\n').next().unwrap_or("");
+                    let len = first.chars().count();
+                    let (x, y) = if ch.vim.is_some() {
+                        vimui::target_cell(&l, 0, len)
+                    } else {
+                        ui::target_cell(&l, len)
+                    };
                     let c = juice::combo_color(self.game.combo, self.time);
                     let (count, speed) = if crit { (110, 120.0) } else { (50, 80.0) };
                     self.burst(x, y, count, speed, &[c, c.lerp(WHITE, 0.5), YELLOW]);
-                    let after = len.max(self.game.line.len()).min(ui::input_room(&l));
-                    self.pop(
-                        &l,
-                        after,
-                        &format!("+{}", ui::thousands(points)),
-                        if crit { YELLOW } else { c },
-                    );
+                    let text = format!("+{}", ui::thousands(points));
+                    let color = if crit { YELLOW } else { c };
+                    if ch.vim.is_some() {
+                        let right = ui::panel_inner(l.target).right() as f32;
+                        self.floaters.pop(text, x + 2.0, y, right, color);
+                    } else {
+                        let after = len.max(self.game.line.len()).min(ui::input_room(&l));
+                        self.pop(&l, after, &text, color);
+                    }
                     self.effects.add_unique_effect(
                         "combo",
                         fx::fade_from_fg(WHITE.color(), (350, QuadOut)).with_area(l.combo),
@@ -541,7 +625,7 @@ impl App {
                         left: OUTGOING_SECS,
                         color: RED,
                     });
-                    self.shatter_target(&l, ch.target, &[RED, Rgb(150, 40, 60)]);
+                    self.shatter(&l, ch.target, &[RED, Rgb(150, 40, 60)]);
                     self.shake.add(0.9);
                     self.effects.add_unique_effect(
                         "flash",
@@ -577,12 +661,53 @@ impl App {
                         left: OUTGOING_SECS,
                         color: DIM,
                     });
-                    self.shatter_target(&l, ch.target, &[DIM, TRACK]);
+                    self.shatter(&l, ch.target, &[DIM, TRACK]);
+                }
+                Cue::VimCmd {
+                    cmd,
+                    credited,
+                    milestone,
+                } => {
+                    if credited {
+                        let c = juice::combo_color(self.game.combo, self.time);
+                        let text = format!("{}!", vim::pretty(&cmd));
+                        self.vim_pop(&l, &text, c);
+                    }
+                    self.last_cmd = Some((cmd, self.time));
+                    if milestone {
+                        self.milestone(&l);
+                    }
+                }
+                Cue::VimChanged { removed, rows } => {
+                    // o que saiu voa em pedaços; as linhas mexidas acendem
+                    for (row, col, text) in removed {
+                        for (k, ch) in text.chars().enumerate() {
+                            if ch == ' ' {
+                                continue;
+                            }
+                            let (x, y) = vimui::cell(&l, self, row, col + k);
+                            let color = if self.rng.f32() < 0.6 { RED } else { ORANGE };
+                            self.floaters.debris(ch, x, y, color, &mut self.rng);
+                        }
+                    }
+                    if rows.1 > rows.0 {
+                        self.effects.add_unique_effect(
+                            "touch",
+                            fx::fade_from(BG.color(), CYAN.lerp(BG, 0.3).color(), (300, QuadOut))
+                                .with_area(vimui::rows_rect(&l, self, rows.0, rows.1)),
+                        );
+                    }
+                }
+                Cue::VimError => {
+                    self.vim_err_at = self.time;
+                    self.shake.add(0.2);
                 }
                 Cue::GameOver | Cue::Won | Cue::Summary => {
                     self.particles.clear();
                     self.floaters.clear();
-                    if self.game.new_record {
+                    if self.game.new_record && self.game.vim_mode() {
+                        record::save_vim(self.game.vim_record);
+                    } else if self.game.new_record {
                         record::save(self.game.record);
                     }
                     self.effects
@@ -611,7 +736,7 @@ impl App {
         };
         self.effects
             .add_unique_effect("target", target.with_area(ui::panel_inner(l.target)));
-        if self.game.is_edit() {
+        if self.game.is_edit() || self.game.vim_mode() {
             let delay = if self.outgoing.is_some() { 280 } else { 0 };
             self.effects.add_unique_effect(
                 "line",
@@ -650,6 +775,52 @@ impl App {
                 fx::fade_from(WHITE.color(), trail.lerp(BG, 0.35).color(), (300, QuadOut))
                     .with_area(span),
             );
+        }
+    }
+
+    /// Texto pulando do cursor do editor (modo vim) + o combo piscando.
+    fn vim_pop(&mut self, l: &ui::PlayLayout, text: &str, color: Rgb) {
+        let (row, col) = self
+            .game
+            .vim
+            .as_ref()
+            .map(|v| (v.snap.row, v.snap.col))
+            .unwrap_or((0, 0));
+        let (x, y) = vimui::cell(l, self, row, col);
+        let right = ui::panel_inner(l.input).right() as f32;
+        self.floaters.pop(text, x + 2.0, y, right, color);
+        self.effects.add_unique_effect(
+            "combo",
+            fx::fade_from_fg(WHITE.color(), (300, Interpolation::QuadOut)).with_area(l.combo),
+        );
+        self.burst(x, y, 16, 50.0, &[color, WHITE]);
+    }
+
+    /// Faísca de cada letra do que saiu: no vim, o alvo de várias linhas.
+    fn shatter(&mut self, l: &ui::PlayLayout, target: &str, colors: &[Rgb]) {
+        if !self.game.vim_mode() {
+            self.shatter_target(l, target, colors);
+            return;
+        }
+        for (r, line) in target.split('\n').enumerate() {
+            for (i, ch) in line.chars().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let (x, y) = vimui::target_cell(l, r, i);
+                let color = colors[self.rng.next_u64() as usize % colors.len()];
+                let p = Particle {
+                    x: x * 2.0 + 1.0,
+                    y: y * 4.0 + 2.0,
+                    vx: self.rng.range(-35.0, 35.0),
+                    vy: self.rng.range(-45.0, 5.0),
+                    age: 0.0,
+                    life: self.rng.range(0.35, 0.75),
+                    gravity: 90.0,
+                    color,
+                };
+                self.particles.push(p);
+            }
         }
     }
 
@@ -833,6 +1004,30 @@ mod tests {
         assert_eq!(
             input_for(key(KeyCode::Left, none)),
             Some(Input::Op(Op::Left))
+        );
+    }
+
+    #[test]
+    fn vim_gets_every_key() {
+        let none = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        assert_eq!(vim_key_for(key(KeyCode::Esc, none)), Some(VimKey::Esc));
+        assert_eq!(
+            vim_key_for(key(KeyCode::Char('c'), ctrl)),
+            Some(VimKey::Ctrl('c'))
+        );
+        assert_eq!(
+            vim_key_for(key(KeyCode::Char('a'), ctrl)).map(VimKey::notation),
+            Some("<C-a>".to_string())
+        );
+        assert_eq!(
+            vim_key_for(key(KeyCode::Char('<'), KeyModifiers::SHIFT)).map(VimKey::notation),
+            Some("<lt>".to_string())
+        );
+        assert_eq!(
+            vim_key_for(key(KeyCode::Char('{'), ctrl | KeyModifiers::ALT)),
+            Some(VimKey::Char('{')),
+            "AltGr vira letra"
         );
     }
 }

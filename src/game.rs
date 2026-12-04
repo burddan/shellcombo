@@ -5,6 +5,7 @@ use crate::{
     editor::{Bind, Change, Editor, Op},
     juice::Rng,
     levels::{self, Challenge},
+    vim::{Vim, VimKey},
 };
 
 pub const MAX_LIVES: u8 = 3;
@@ -18,6 +19,8 @@ const CLEAN_BONUS: f32 = 1.2;
 const BIND_POINTS: f32 = 40.0;
 /// Errou a letra e consertou com Ctrl+W, Alt+Backspace ou Ctrl+U.
 const FIX_POINTS: f32 = 60.0;
+/// Modo vim: resolver com menos teclas que a receita (o "par").
+const BIRDIE_BONUS: f32 = 1.25;
 
 /// Uma velocidade: quanto multiplica o tempo de cada comando (`None`: o
 /// relógio não corre e ninguém perde por tempo) e quanto multiplica os pontos
@@ -61,6 +64,8 @@ pub enum Screen {
 pub enum Mode {
     Arcade,
     Practice,
+    /// Trechos de código num neovim de verdade.
+    Vim,
 }
 
 /// Uma tecla que chega na partida.
@@ -73,6 +78,8 @@ pub enum Input {
     Enter,
     /// Tab: pula o desafio (só no treino).
     Skip,
+    /// Modo vim: a tecla vai direto pro nvim.
+    Vim(VimKey),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +90,8 @@ pub enum Feedback {
         crit: bool,
         clean: bool,
         milestone: Option<u32>,
+        /// Modo vim: (teclas usadas, par da receita).
+        golf: Option<(u32, u32)>,
     },
     Miss {
         target: &'static str,
@@ -143,6 +152,20 @@ pub enum Cue {
     Skipped {
         at: usize,
     },
+    /// Modo vim: um comando terminou. `credited`: era da receita e somou combo.
+    VimCmd {
+        cmd: String,
+        credited: bool,
+        milestone: bool,
+    },
+    /// Modo vim: o texto mudou. `removed`: (linha, coluna, texto) que saiu,
+    /// no texto de antes; `rows`: faixa de linhas mexidas no de agora.
+    VimChanged {
+        removed: Vec<(usize, usize, String)>,
+        rows: (usize, usize),
+    },
+    /// O nvim reclamou (`E492: ...`).
+    VimError,
     GameOver,
     Won,
     /// Saiu do treino: tela de resumo.
@@ -190,6 +213,18 @@ pub struct Game {
     /// Treino: Enter errado (tenta de novo) e desafios pulados.
     pub misses: u32,
     pub skips: u32,
+    /// O neovim do modo vim (sobe na primeira partida e fica).
+    pub vim: Option<Vim>,
+    pub vim_record: u64,
+    /// Teclas no desafio vim atual (pra comparar com o par).
+    pub vim_keys: u32,
+    /// Comandos da receita já usados neste desafio.
+    pub vim_credited: Vec<String>,
+    /// Comandos vim terminados na partida, e acertos no par ou abaixo.
+    pub vim_cmds: u32,
+    pub pars: u32,
+    /// Teclas antes de abrir a linha de comando: o `:q` de pausar não conta.
+    cmd_mark: u32,
     rng: Rng,
 }
 
@@ -248,7 +283,27 @@ impl Game {
             hit_secs: 0.0,
             misses: 0,
             skips: 0,
+            vim: None,
+            vim_record: 0,
+            vim_keys: 0,
+            vim_credited: Vec::new(),
+            vim_cmds: 0,
+            pars: 0,
+            cmd_mark: 0,
             rng,
+        }
+    }
+
+    pub fn vim_mode(&self) -> bool {
+        self.mode == Mode::Vim
+    }
+
+    /// O recorde do modo atual.
+    pub fn best(&self) -> u64 {
+        if self.vim_mode() {
+            self.vim_record
+        } else {
+            self.record
         }
     }
 
@@ -335,6 +390,8 @@ impl Game {
             screen: Screen::Playing,
             speed: self.speed,
             practice: std::mem::take(&mut self.practice),
+            vim: self.vim.take(),
+            vim_record: self.vim_record,
             ..Self::new(rng, self.record)
         };
         let mut cues = vec![Cue::Started];
@@ -351,6 +408,8 @@ impl Game {
             mode: Mode::Practice,
             speed: self.speed,
             practice: std::mem::take(&mut self.practice),
+            vim: self.vim.take(),
+            vim_record: self.vim_record,
             ..Self::new(rng, self.record)
         };
         self.run.clear();
@@ -362,6 +421,40 @@ impl Game {
         let mut cues = vec![Cue::Started];
         self.load(&mut cues, None, false);
         cues
+    }
+
+    /// Começa a partida do modo vim. Sobe o nvim na primeira vez (ele fica
+    /// rodando pras próximas). Sem nvim, devolve o motivo pra mostrar.
+    pub fn start_vim(&mut self) -> Result<Vec<Cue>, String> {
+        let vim = match self.vim.take() {
+            Some(v) => v,
+            None => Vim::spawn().map_err(|e| nvim_error(&e))?,
+        };
+        let rng = Rng::from_seed(self.rng.next_u64());
+        *self = Self {
+            screen: Screen::Playing,
+            mode: Mode::Vim,
+            speed: self.speed,
+            practice: std::mem::take(&mut self.practice),
+            vim: Some(vim),
+            vim_record: self.vim_record,
+            ..Self::new(rng, self.record)
+        };
+        self.run = levels::vim_run(&mut self.rng);
+        let mut cues = vec![Cue::Started];
+        self.load(&mut cues, None, false);
+        Ok(cues)
+    }
+
+    /// Põe o texto do desafio no nvim. Se o nvim caiu, sobe outro.
+    fn vim_load(&mut self, start: &str) {
+        let ok = self.vim.as_mut().is_some_and(|v| v.load(start).is_ok());
+        if !ok {
+            self.vim = Vim::spawn().ok();
+            if let Some(v) = self.vim.as_mut() {
+                let _ = v.load(start);
+            }
+        }
     }
 
     /// Sai do treino pro resumo. O recorde não muda: treino não vale ponto de verdade.
@@ -399,7 +492,15 @@ impl Game {
 
     fn load(&mut self, cues: &mut Vec<Cue>, prev_level: Option<usize>, after_hit: bool) {
         let ch = *self.current();
-        self.line.set(ch.start());
+        match ch.vim {
+            Some(ed) => {
+                self.line.clear();
+                self.vim_load(ed.start);
+            }
+            None => self.line.set(ch.start()),
+        }
+        self.vim_keys = 0;
+        self.vim_credited.clear();
         self.credited.clear();
         self.clean = true;
         self.fixed = false;
@@ -436,8 +537,13 @@ impl Game {
     fn finish(&mut self, screen: Screen, cues: &mut Vec<Cue>) {
         self.screen = screen;
         self.paused = false;
-        if self.score > self.record {
-            self.record = self.score;
+        let best = if self.vim_mode() {
+            &mut self.vim_record
+        } else {
+            &mut self.record
+        };
+        if self.score > *best {
+            *best = self.score;
             self.new_record = true;
         }
         cues.push(if screen == Screen::Won {
@@ -485,8 +591,78 @@ impl Game {
             Input::Bind(bind) => self.use_bind(bind, &mut cues),
             Input::Skip if self.practicing() => self.skip(&mut cues),
             Input::Skip => {}
+            Input::Vim(key) => self.vim_key(key, &mut cues),
         }
         cues
+    }
+
+    /// Modo vim: manda a tecla pro nvim, dá combo pro comando da receita e
+    /// acerta sozinho quando o texto fica igual ao alvo no modo normal.
+    fn vim_key(&mut self, key: VimKey, cues: &mut Vec<Cue>) {
+        let Some(ed) = self.current().vim else { return };
+        let Some(vim) = self.vim.as_mut() else { return };
+        let before = vim.snap.lines.clone();
+        let errors = vim.errors;
+        let was_cmd = vim.snap.mode.starts_with('c');
+        let Ok(out) = vim.send(&key.notation()) else {
+            // o nvim travou ou caiu: o desafio recomeça num nvim novo
+            self.vim_load(ed.start);
+            cues.push(Cue::Shown { after_hit: false });
+            return;
+        };
+        let snap = &vim.snap;
+        let done = snap.mode == "n"
+            && !snap.blocking
+            && snap
+                .lines
+                .iter()
+                .map(String::as_str)
+                .eq(ed.target.split('\n'));
+        let changed = (before != snap.lines).then(|| diff_lines(&before, &snap.lines));
+        let errored = vim.errors != errors;
+        if !was_cmd && vim.snap.mode.starts_with('c') {
+            self.cmd_mark = self.vim_keys;
+        }
+        self.vim_keys += 1;
+
+        let recipe = ed.commands();
+        for cmd in out.commands {
+            self.vim_cmds += 1;
+            let credited = recipe.contains(&cmd) && !self.vim_credited.contains(&cmd);
+            let mut milestone = false;
+            if credited {
+                self.vim_credited.push(cmd.clone());
+                milestone = self.bump(1);
+                self.score +=
+                    (BIND_POINTS * self.multiplier() as f32 * self.speed_bonus()).round() as u64;
+            }
+            cues.push(Cue::VimCmd {
+                cmd,
+                credited,
+                milestone,
+            });
+        }
+        if let Some((removed, rows)) = changed {
+            cues.push(Cue::VimChanged { removed, rows });
+        }
+        if errored {
+            cues.push(Cue::VimError);
+        }
+        if out.quit {
+            // `:q` no jogo é pausa, e as teclas dele não contam pro par
+            self.vim_keys = self.cmd_mark;
+            self.paused = true;
+            return;
+        }
+        if done {
+            let (keys, par) = (self.vim_keys, ed.par());
+            let clean = keys <= par;
+            if clean {
+                self.pars += 1;
+            }
+            let extra = if keys < par { BIRDIE_BONUS } else { 1.0 };
+            self.score_hit(cues, clean, extra, Some((keys, par)));
+        }
     }
 
     fn skip(&mut self, cues: &mut Vec<Cue>) {
@@ -543,14 +719,26 @@ impl Game {
             self.miss(cues, false);
             return;
         }
+        let clean = self.clean;
+        self.score_hit(cues, clean, 1.0, None);
+    }
+
+    /// Acertou: pontos (com crítico, limpo e o bônus `extra`), combo e o próximo.
+    fn score_hit(
+        &mut self,
+        cues: &mut Vec<Cue>,
+        clean: bool,
+        extra: f32,
+        golf: Option<(u32, u32)>,
+    ) {
+        let ch = *self.current();
         self.hits += 1;
         let milestone = self.bump(1);
         // sem relógio não tem bônus de rapidez nem crítico
         let frac = if self.timed() { self.time_frac() } else { 0.0 };
         let crit = self.timed() && frac >= CRIT_FRAC;
-        let clean = self.clean;
         let mut points =
-            ch.base_points() * (1.0 + frac) * self.multiplier() as f32 * self.speed_bonus();
+            ch.base_points() * (1.0 + frac) * self.multiplier() as f32 * self.speed_bonus() * extra;
         if crit {
             points *= CRIT_BONUS;
         }
@@ -566,6 +754,7 @@ impl Game {
             crit,
             clean,
             milestone: milestone.then_some(self.combo),
+            golf,
         };
         cues.push(Cue::Hit {
             at: self.index,
@@ -635,6 +824,59 @@ impl Game {
     }
 }
 
+/// Por que o modo vim não abriu.
+fn nvim_error(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "o modo vim precisa do neovim instalado (nvim no PATH)".into()
+    } else {
+        format!("não deu pra abrir o nvim: {e}")
+    }
+}
+
+/// Pedaços de texto que saíram: (linha, coluna, texto).
+pub type Removed = Vec<(usize, usize, String)>;
+
+/// O que mudou entre dois textos, linha a linha: (linha, coluna, texto que
+/// saiu) no de antes e a faixa de linhas mexidas no de depois. Compara o
+/// começo e o fim; é aproximado, e pra animar basta.
+pub fn diff_lines(before: &[String], after: &[String]) -> (Removed, (usize, usize)) {
+    let top = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let room = before.len().min(after.len()) - top;
+    let bottom = before
+        .iter()
+        .rev()
+        .zip(after.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = &before[top..before.len() - bottom];
+    let new = &after[top..after.len() - bottom];
+    let mut removed = Vec::new();
+    for (i, o) in old.iter().enumerate() {
+        let oc: Vec<char> = o.chars().collect();
+        match new.get(i) {
+            Some(n) => {
+                let nc: Vec<char> = n.chars().collect();
+                let p = oc.iter().zip(&nc).take_while(|(a, b)| a == b).count();
+                let room = oc.len().min(nc.len()) - p;
+                let s = oc
+                    .iter()
+                    .rev()
+                    .zip(nc.iter().rev())
+                    .take(room)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                if oc.len() > p + s {
+                    removed.push((top + i, p, oc[p..oc.len() - s].iter().collect()));
+                }
+            }
+            None if !o.is_empty() => removed.push((top + i, 0, o.clone())),
+            None => {}
+        }
+    }
+    (removed, (top, after.len() - bottom))
+}
+
 /// Quantos desafios a partida tem (pra tela de título e de fim).
 pub fn run_length() -> usize {
     levels::run_length()
@@ -643,7 +885,10 @@ pub fn run_length() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::levels::{Edit, Step};
+    use crate::{
+        levels::{Edit, Step},
+        vimlevels::{VIM_LEVELS, VimEdit},
+    };
 
     fn game() -> Game {
         let mut g = Game::new(Rng::from_seed(1), 0);
@@ -667,6 +912,7 @@ mod tests {
             level,
             target,
             edit: None,
+            vim: None,
         }
     }
 
@@ -749,6 +995,7 @@ mod tests {
             level: 2,
             target: SUDO.target,
             edit: Some(&SUDO),
+            vim: None,
         };
         let mut g = with(vec![edit, typing(2, "ls")]);
         assert_eq!(g.line.text(), "cat log.txt");
@@ -1042,5 +1289,139 @@ mod tests {
         assert_eq!(matched(&line, "ls -la", true), (5, 1));
         let line: Vec<char> = "cd .".chars().collect();
         assert_eq!(matched(&line, "cd ..", false), (4, 0));
+    }
+
+    fn vim_keys(keys: &[String]) -> Vec<VimKey> {
+        keys.iter()
+            .map(|k| match k.as_str() {
+                "<Esc>" => VimKey::Esc,
+                "<CR>" => VimKey::Enter,
+                "<lt>" => VimKey::Char('<'),
+                k if k.starts_with("<C-") => VimKey::Ctrl(k.chars().nth(3).unwrap()),
+                k => VimKey::Char(k.chars().next().unwrap()),
+            })
+            .collect()
+    }
+
+    /// Partida vim com os desafios escolhidos. `None` sem nvim instalado.
+    fn vim_with(edits: &[&'static VimEdit]) -> Option<Game> {
+        let mut g = Game::new(Rng::from_seed(1), 0);
+        if let Err(e) = g.start_vim() {
+            eprintln!("sem nvim, pulando: {e}");
+            return None;
+        }
+        g.run = edits
+            .iter()
+            .map(|&e| Challenge {
+                level: 0,
+                target: e.target,
+                edit: None,
+                vim: Some(e),
+            })
+            .collect();
+        g.index = 0;
+        g.load(&mut Vec::new(), Some(0), false);
+        g.banner = 0.0;
+        Some(g)
+    }
+
+    fn press_all(g: &mut Game, keys: &[VimKey]) -> Vec<Cue> {
+        keys.iter().flat_map(|&k| g.press(Input::Vim(k))).collect()
+    }
+
+    #[test]
+    fn vim_recipe_is_a_hit_on_par_with_combo() {
+        let ci = &VIM_LEVELS[5].edits[0];
+        let next = &VIM_LEVELS[0].edits[1];
+        let Some(mut g) = vim_with(&[ci, next]) else {
+            return;
+        };
+        assert_eq!(g.vim.as_ref().unwrap().snap.lines, ["print(\"ola mundo\")"]);
+        let cues = press_all(&mut g, &vim_keys(&ci.keys()));
+        assert!(
+            cues.iter()
+                .any(|c| matches!(c, Cue::VimCmd { credited: true, cmd, .. } if cmd == "ci\"")),
+            "{cues:?}"
+        );
+        assert!(cues.iter().any(|c| matches!(c, Cue::VimChanged { .. })));
+        assert!(
+            cues.iter()
+                .any(|c| matches!(c, Cue::Hit { clean: true, .. }))
+        );
+        assert!(matches!(g.feedback, Feedback::Hit { golf: Some((k, p)), .. } if k == p));
+        assert_eq!((g.combo, g.index, g.pars, g.hits), (2, 1, 1, 1));
+        assert_eq!(g.vim.as_ref().unwrap().snap.lines, ["let mut x = 10;"]);
+        assert_eq!(g.vim_keys, 0, "o próximo começa do zero");
+    }
+
+    #[test]
+    fn vim_extra_keys_lose_par_and_timeout_costs_a_life() {
+        let r9 = &VIM_LEVELS[0].edits[1];
+        let Some(mut g) = vim_with(&[r9, r9, r9]) else {
+            return;
+        };
+        let keys = vim_keys(&["l".into(), "h".into(), "r".into(), "9".into()]);
+        let cues = press_all(&mut g, &keys);
+        assert!(
+            cues.iter()
+                .any(|c| matches!(c, Cue::Hit { clean: false, .. }))
+        );
+        assert!(matches!(
+            g.feedback,
+            Feedback::Hit {
+                golf: Some((4, 2)),
+                ..
+            }
+        ));
+        assert_eq!(g.pars, 0);
+        let cues = g.tick(g.time_limit() + 0.1);
+        assert!(
+            cues.iter()
+                .any(|c| matches!(c, Cue::Miss { timeout: true, .. }))
+        );
+        assert_eq!((g.lives, g.index), (MAX_LIVES - 1, 2));
+    }
+
+    #[test]
+    fn vim_colon_q_pauses_and_esc_goes_to_nvim() {
+        let r9 = &VIM_LEVELS[0].edits[1];
+        let Some(mut g) = vim_with(&[r9, r9]) else {
+            return;
+        };
+        press_all(&mut g, &vim_keys(&["a".into(), "<Esc>".into()]));
+        assert!(!g.paused, "Esc é do vim");
+        press_all(&mut g, &vim_keys(&[":".into(), "q".into(), "<CR>".into()]));
+        assert!(g.paused);
+        assert_eq!(g.vim_keys, 2, "o :q não conta tecla");
+        assert!(
+            g.press(Input::Vim(VimKey::Char('x'))).is_empty(),
+            "pausado não digita"
+        );
+        g.toggle_pause();
+        press_all(&mut g, &vim_keys(&["r".into(), "9".into()]));
+        assert_eq!(g.index, 1);
+    }
+
+    #[test]
+    fn vim_record_is_separate() {
+        let r9 = &VIM_LEVELS[0].edits[1];
+        let Some(mut g) = vim_with(&[r9]) else { return };
+        g.record = 999_999;
+        press_all(&mut g, &vim_keys(&["r".into(), "9".into()]));
+        assert_eq!(g.screen, Screen::Won);
+        assert!(g.new_record && g.vim_record == g.score && g.record == 999_999);
+    }
+
+    #[test]
+    fn diff_finds_what_left() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (rm, rows) = diff_lines(&s(&["let mut x = 1;"]), &s(&["let x = 1;"]));
+        assert_eq!(rm, [(0, 4, "mut ".to_string())]);
+        assert_eq!(rows, (0, 1));
+        let (rm, rows) = diff_lines(&s(&["a", "b", "c", "d"]), &s(&["a", "d"]));
+        assert_eq!(rm, [(1, 0, "b".to_string()), (2, 0, "c".to_string())]);
+        assert_eq!(rows, (1, 1));
+        let (rm, _) = diff_lines(&s(&["a"]), &s(&["a", "b"]));
+        assert!(rm.is_empty());
     }
 }

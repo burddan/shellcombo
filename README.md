@@ -12,8 +12,9 @@ usar o golpe certo na hora certa soma combo. Começa no `cd -` e termina no `awk
   linha volta como começou e você tenta de novo. **Tab** pula o desafio. A fila não acaba:
   pra sair, Esc e `q`, que mostra o resumo (acertos, erros, pulos, tempo médio, golpes
   mais usados). O treino não mexe no recorde.
+- **Vim:** trechos de Python, Rust, C, shell e texto num neovim de verdade. Veja abaixo.
 
-No título, ↑↓ escolhe o modo (ou `t` vai direto pro treino).
+No título, ↑↓ escolhe o modo (`t` vai direto pro treino e `v` pro vim).
 
 ### Escolher os golpes do treino
 
@@ -23,6 +24,28 @@ ou aperte o próprio golpe (Ctrl+T, Alt+D...) pra marcar e desmarcar. `a` marca 
 
 O padrão são os golpes menos óbvios: Ctrl+B, Ctrl+F, Ctrl+K, Alt+Backspace, Alt+D, Ctrl+Y,
 Ctrl+H, Ctrl+D, Ctrl+T, Alt+U, Alt+L e Alt+C.
+
+## Modo vim
+
+O editor de cima é um **neovim de verdade** rodando por baixo (`nvim --embed --clean`):
+todo bind funciona igual ao do editor, de `x` e `ciw` a macro, `:g` e `Ctrl+V`. Embaixo
+fica o alvo, com o pedaço que ainda falta mudar em amarelo. Deixa o texto igual ao alvo
+e volta pro modo normal: acerta sozinho, sem Enter.
+
+- **Receita:** a borda do alvo mostra um jeito de resolver (`ciw → "nome" Esc`). Cada
+  comando da receita que você usar vale +1 de combo (uma vez cada).
+- **Par (vim golf):** o número de teclas da receita. Resolver com isso ou menos vale ×1.2
+  (`PAR`), e com menos ainda, mais ×1.25 (`BIRDIE`). As teclas contam todas, inclusive o
+  texto digitado.
+- **Esc e Ctrl+C são do vim.** A pausa é `:q` (ou `:wq`, `:x`...): o nvim não fecha, o jogo pausa.
+- 10 níveis, 5 desafios de cada por partida (de 12 por nível), 3 vidas. Aqui só o tempo
+  tira vida. A velocidade vale igual à da partida normal.
+- Níveis: uma letra → inserir → palavras → linha inteira → pula no caractere → objetos
+  de texto → contagem e ponto → busca e troca → visual e macro → mestre.
+- O nvim sobe sem a sua config (`--clean`), com Tab de 4 espaços (`ts=4 sw=4 et`) e
+  autoindent, que é como as receitas foram conferidas. Se o terminal pega o Ctrl+V pra
+  colar, o Ctrl+Q faz a mesma coisa.
+- Precisa do `nvim` no PATH. O recorde fica em `~/.local/share/shellcombo/recorde-vim`.
 
 ## Rodar
 
@@ -116,6 +139,10 @@ ajusta o tempo que sobra do comando na mesma proporção.
 | `src/juice.rs` | cores, partículas em braille, textos que pulam, tremida de tela |
 | `src/bigtext.rs` | fonte grande de blocos |
 | `src/record.rs` | recorde, velocidade e golpes do treino em disco |
+| `src/nvim.rs` | cliente msgpack-RPC do `nvim --embed` |
+| `src/vim.rs` | o nvim do modo vim: manda tecla, lê a tela, separa os comandos |
+| `src/vimlevels.rs` | níveis e desafios do modo vim |
+| `src/vimui.rs` | tela do modo vim: editor, barra de status, alvo |
 
 Pra criar um comando novo, adicione em `commands` do nível em `src/levels.rs`. Pra criar
 uma edição, adicione um `ed(início, alvo, receita)` em `edits`: `‸` no início marca o
@@ -123,4 +150,9 @@ cursor, e o teste `every_edit_recipe_reaches_its_target` confere que a receita c
 Os treinos de golpe ficam em `DRILLS`, como `d(dificuldade, início, alvo, receita)`: a
 dificuldade (1 um golpe, 2 dois ou mais, 3 combinação) diz em que níveis da partida ele
 pode cair (`drill_tiers`). Todos aparecem no treino.
-Os testes rodam com `cargo test`.
+Pra criar um desafio do modo vim, adicione em `edits` do nível em `src/vimlevels.rs`, como
+`py(início, alvo, receita)` (ou `rs`, `c`, `sh`, `txt`). A receita mistura `K("ciw")`
+(comando), `C(":s/a/b/")` (linha de comando, já com Enter) e `T("texto")` (digitado no
+insert, já com Esc). O teste `every_recipe_reaches_its_target_in_real_nvim` roda cada
+receita num nvim de verdade e confere o alvo e os comandos.
+Os testes rodam com `cargo test` (os do modo vim pulam se não tiver nvim).

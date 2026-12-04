@@ -90,6 +90,7 @@ Refeito como jogo de digitação (04/12/2026):
 - [x] shell no topo da tela e o alvo colado embaixo dele (04/12/2026): digitar olhando pra baixo era estranho. O retorno (+pontos, errou) fica na borda de baixo do shell, os textos que pulam aparecem na própria linha e as faíscas nunca caem na linha do shell nem na do alvo
 - [x] modo treino (04/12/2026): ele mandou um print do painel de golpes riscando os que já sabe (Ctrl+A, Ctrl+E, Alt+B, Alt+F, Ctrl+U, Ctrl+W) e pediu "um pratique mode sem penalidade" com BASTANTE comando usando os outros. Treino = só edições com os golpes escolhidos, sem vida, sem relógio (cronômetro), Enter errado volta a linha pro começo pra tentar de novo, Tab pula, fila sem fim, resumo no fim. Vem marcado com os 12 golpes que ele não riscou
 - [x] 119 treinos de golpe (`DRILLS` em `src/levels.rs`) com dificuldade 1 a 3: cada golpe não riscado tem de 10 a 17 desafios. Também caem na partida valendo, conforme o `drill_tiers` de cada nível
+- [x] modo vim (04/12/2026): ele pediu "um modo estilo vim mode, pra manipular texto com as binds do neovim", com código Python, Rust, C, shell e texto. Em vez de imitar o vim, o jogo roda um `nvim --embed --headless --clean` e conversa por msgpack-RPC (`src/nvim.rs`, sem crate): manda cada tecla com `nvim_input`, pergunta o modo com `nvim_get_mode` (rápida, responde mesmo esperando tecla) e só lê linhas, cursor, seleção e linha de comando quando o nvim não está no meio de um comando (`blocking`), senão a chamada fica presa. Os comandos são separados pelo modo: terminam quando o nvim volta pro normal ou entra no insert (`ciw`, `2dw`, `Vjd`, `:s/a/b/`). 121 desafios em 10 níveis, cada receita conferida num nvim de verdade pelo teste. Combo por comando da receita, par = teclas da receita (vim golf), `:q` vira pausa, recorde separado
 
 Do esqueleto ficaram: combo com cor, tremida no erro, partículas em braille, hit-stop
 no crítico, banner de nível, título com brasas e vitória com fogos.
@@ -105,3 +106,5 @@ sistema de partículas próprio (`src/juice.rs`).
 - [ ] som com rodio
 - [ ] modo infinito depois de zerar
 - [ ] mais edições: Ctrl+_ (desfazer), Alt+. (último argumento)
+- [ ] modo vim: treino sem penalidade escolhendo o nível, e desafio com várias soluções
+  mostrando a mais curta depois de acertar

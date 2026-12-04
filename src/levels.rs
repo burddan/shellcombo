@@ -5,7 +5,11 @@
 //! - editar: a linha já vem escrita (com o cursor em algum lugar) e você tem
 //!   que deixar ela igual ao alvo. Os golpes da receita valem combo.
 
-use crate::{editor::Bind, juice::Rng};
+use crate::{
+    editor::Bind,
+    juice::Rng,
+    vimlevels::{self, VimEdit},
+};
 
 /// Um passo da receita de um desafio de edição: um golpe ou um texto digitado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -853,9 +857,12 @@ pub const DRILLS: &[Edit] = &[
 /// Um desafio da partida.
 #[derive(Clone, Copy)]
 pub struct Challenge {
+    /// Índice em `LEVELS`, ou em `VIM_LEVELS` no modo vim.
     pub level: usize,
     pub target: &'static str,
     pub edit: Option<&'static Edit>,
+    /// Desafio do modo vim (texto de várias linhas, resolvido no nvim).
+    pub vim: Option<&'static VimEdit>,
 }
 
 /// Peso de um texto: letra conta 1, símbolo conta 1,5 (pede shift ou dedo esticado).
@@ -886,11 +893,17 @@ impl Challenge {
     }
 
     pub fn start(&self) -> &'static str {
+        if let Some(v) = self.vim {
+            return v.start;
+        }
         self.edit.map(|e| e.start).unwrap_or("")
     }
 
     /// Segundos pra resolver.
     pub fn time_limit(&self) -> f32 {
+        if let Some(v) = self.vim {
+            return v.time_limit();
+        }
         let cps = LEVELS[self.level].cps;
         match self.edit {
             None => 2.5 + weight(self.target) / cps,
@@ -910,6 +923,9 @@ impl Challenge {
 
     /// Pontos antes de multiplicador e bônus: quanto mais difícil, mais vale.
     pub fn base_points(&self) -> f32 {
+        if let Some(v) = self.vim {
+            return v.base_points();
+        }
         match self.edit {
             None => 30.0 + 8.0 * weight(self.target),
             Some(e) => {
@@ -973,6 +989,7 @@ pub fn build_run(rng: &mut Rng) -> Vec<Challenge> {
                 level,
                 target,
                 edit: None,
+                vim: None,
             })
             .collect();
         for (k, e) in edits.into_iter().enumerate() {
@@ -988,6 +1005,7 @@ pub fn build_run(rng: &mut Rng) -> Vec<Challenge> {
                     level,
                     target: e.target,
                     edit: Some(e),
+                    vim: None,
                 },
             );
         }
@@ -1037,6 +1055,20 @@ pub fn practice_run(binds: &[Bind], rng: &mut Rng) -> Vec<Challenge> {
             level: PRACTICE_LEVEL,
             target: e.target,
             edit: Some(e),
+            vim: None,
+        })
+        .collect()
+}
+
+/// A partida do modo vim, como desafios.
+pub fn vim_run(rng: &mut Rng) -> Vec<Challenge> {
+    vimlevels::vim_run(rng)
+        .into_iter()
+        .map(|p| Challenge {
+            level: p.level,
+            target: p.edit.target,
+            edit: None,
+            vim: Some(p.edit),
         })
         .collect()
 }
@@ -1192,11 +1224,13 @@ mod tests {
             level: 0,
             target: "ls",
             edit: None,
+            vim: None,
         };
         let hard = Challenge {
             level: 7,
             target: "find . -type f | xargs grep -l TODO",
             edit: None,
+            vim: None,
         };
         assert!(hard.base_points() > easy.base_points() * 5.0);
         assert!(hard.time_limit() > easy.time_limit());
