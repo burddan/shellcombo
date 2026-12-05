@@ -144,6 +144,10 @@ pub struct Outcome {
     pub commands: Vec<String>,
     /// `:q` e parentes: o jogo pausa em vez de fechar o nvim.
     pub quit: bool,
+    /// `:pula`: o treino passa pro próximo desafio.
+    pub skip: bool,
+    /// `:e!`: o desafio volta como começou.
+    pub reset: bool,
 }
 
 /// Opções e proteções, uma vez só depois de subir. Tab vira 4 espaços,
@@ -238,6 +242,18 @@ fn is_quit(line: &str) -> bool {
         "x", "xi", "xit", "xa", "xall", "exi", "exit", "cq", "cquit",
     ];
     QUIT.contains(&ex_word(line).as_str())
+}
+
+/// `:pula`: comando do jogo, não do vim (`:pu` continua sendo o `:put`).
+fn is_skip(line: &str) -> bool {
+    let l = line.trim_start_matches([' ', ':']).trim_end();
+    matches!(l, "pula" | "pular" | "skip")
+}
+
+/// `:e!`: no vim recarrega o arquivo; aqui o desafio volta como começou.
+fn is_reset(line: &str) -> bool {
+    let l = line.trim_start_matches([' ', ':']).trim_end();
+    matches!(l.trim_end_matches('!'), "e" | "ed" | "edi" | "edit")
 }
 
 /// `:terminal`, `:suspend`: não fecham, mas não podem rodar aqui.
@@ -395,8 +411,10 @@ impl Vim {
             let a = v.as_array().unwrap_or(&[]);
             let kind = a.first().and_then(Value::as_str).unwrap_or("");
             let line = a.get(1).and_then(Value::as_str).unwrap_or("");
-            if kind == ":" && (is_quit(line) || is_forbidden(line)) {
-                out.quit = is_quit(line);
+            out.quit = kind == ":" && is_quit(line);
+            out.skip = kind == ":" && is_skip(line);
+            out.reset = kind == ":" && is_reset(line);
+            if out.quit || out.skip || out.reset || (kind == ":" && is_forbidden(line)) {
                 self.nvim.input("<C-c>")?;
                 self.pending.clear();
                 self.refresh()?;
@@ -502,6 +520,8 @@ pub mod tests {
         assert!(is_quit("q") && is_quit("wq!") && is_quit(" x") && is_quit("qa!"));
         assert!(!is_quit("s/q/x/") && !is_quit("%s/a/b/"));
         assert!(is_forbidden("term") && is_forbidden("sus") && !is_forbidden("s/a/b/"));
+        assert!(is_skip("pula") && is_skip(" skip") && !is_skip("pu") && !is_skip("put"));
+        assert!(is_reset("e!") && is_reset("edit") && !is_reset("e foo") && !is_reset("echo"));
     }
 
     #[test]
@@ -564,6 +584,15 @@ pub mod tests {
         assert_eq!(v.snap.mode, "n");
         assert_eq!(v.send_all(&keys("x")).unwrap(), ["x"]);
         assert_eq!(v.snap.lines, ["i"]);
+        // os comandos do jogo também não chegam no nvim
+        for (cmd, skip) in [(":pula<CR>", true), (":e!<CR>", false)] {
+            for k in keys(cmd) {
+                last = v.send(&k).unwrap();
+            }
+            assert_eq!((last.skip, last.reset), (skip, !skip), "{cmd}");
+            assert!(last.commands.is_empty() && v.error.is_none(), "{cmd}");
+            assert_eq!(v.snap.mode, "n");
+        }
     }
 
     #[test]

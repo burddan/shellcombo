@@ -21,6 +21,7 @@ use crate::{
     levels::Challenge,
     record, ui,
     vim::{self, VimKey},
+    vimlevels::{LANGS, Lang, VIM_LEVELS},
     vimui,
 };
 
@@ -38,6 +39,9 @@ pub struct Outgoing {
 
 /// Linhas da grade de golpes na escolha do treino (2 colunas).
 pub const PICK_ROWS: usize = 9;
+
+/// Opções do título: jogar, treino, vim, treino vim.
+const MENU: usize = 4;
 
 /// Treino que vem marcado da primeira vez: os golpes menos óbvios (os de
 /// andar e apagar grande, Ctrl+A/E/U/W e Alt+B/F, todo mundo já usa).
@@ -74,7 +78,7 @@ pub struct App {
     pub view: usize,
     /// Quando a velocidade mudou (pra piscar o nome).
     pub speed_flash: f32,
-    /// Opção marcada no título (0 jogar, 1 treino).
+    /// Opção marcada no título (0 jogar, 1 treino, 2 vim, 3 treino vim).
     pub menu: usize,
     /// Golpe sob o cursor na escolha do treino (índice em `Bind::ALL`).
     pub pick: usize,
@@ -86,6 +90,11 @@ pub struct App {
     pub vim_err_at: f32,
     /// Último comando vim que terminou, e quando (aparece na barra de status).
     pub last_cmd: Option<(String, f32)>,
+    /// Cursor na escolha do treino vim: os níveis vêm primeiro (0..10), as
+    /// linguagens depois (10..15).
+    pub vim_pick: usize,
+    /// O que acabou de ser marcado na escolha do treino vim, e quando.
+    pub vim_flash: (usize, f32),
     pub quit: bool,
     spawn_timer: f32,
 }
@@ -175,6 +184,14 @@ impl App {
                         .collect(),
                     None => DEFAULT_PRACTICE.to_vec(),
                 };
+                // sem escolha salva, o treino vim vem com tudo marcado
+                if let Some((levels, langs)) = record::load_vim_practice() {
+                    g.vim_levels = levels
+                        .into_iter()
+                        .filter(|&l| l < VIM_LEVELS.len())
+                        .collect();
+                    g.vim_langs = langs.iter().filter_map(|s| Lang::from_short(s)).collect();
+                }
                 g
             },
             effects,
@@ -196,6 +213,8 @@ impl App {
             vim_error: None,
             vim_err_at: -10.0,
             last_cmd: None,
+            vim_pick: 0,
+            vim_flash: (0, -10.0),
             quit: false,
             spawn_timer: 0.0,
         }
@@ -253,6 +272,8 @@ impl App {
         match self.game.screen {
             Screen::Title => ui::title(frame, area, self),
             Screen::PracticeSetup => ui::practice_setup(frame, area, self),
+            Screen::VimPracticeSetup => vimui::practice_setup(frame, area, self),
+            Screen::Summary if self.game.vim_mode() => vimui::summary(frame, area, self),
             Screen::Summary => ui::summary(frame, area, self),
             Screen::Playing if self.game.vim_mode() => {
                 let l = vimui::layout(area, dx, dy);
@@ -301,13 +322,15 @@ impl App {
             Screen::Title => match key.code {
                 KeyCode::Enter if self.menu == 0 => self.start(),
                 KeyCode::Enter if self.menu == 2 => self.start_vim(),
+                KeyCode::Enter if self.menu == 3 => self.open_vim_setup(),
                 KeyCode::Enter | KeyCode::Char('t') => self.open_setup(),
                 KeyCode::Char('v') => self.start_vim(),
+                KeyCode::Char('V') => self.open_vim_setup(),
                 KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
-                    self.menu = (self.menu + 2) % 3
+                    self.menu = (self.menu + MENU - 1) % MENU
                 }
                 KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
-                    self.menu = (self.menu + 1) % 3
+                    self.menu = (self.menu + 1) % MENU
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
                 KeyCode::Left | KeyCode::Char('h' | '-') => self.change_speed(-1),
@@ -315,18 +338,24 @@ impl App {
                 _ => {}
             },
             Screen::PracticeSetup => self.setup_key(key),
+            Screen::VimPracticeSetup => self.vim_setup_key(key),
             Screen::GameOver | Screen::Won => match key.code {
                 KeyCode::Enter if self.game.vim_mode() => self.start_vim(),
                 KeyCode::Enter => self.start(),
                 KeyCode::Esc => self.back_to_title(),
                 _ => {}
             },
-            Screen::Summary => match key.code {
-                KeyCode::Enter => self.start_practice(),
-                KeyCode::Tab | KeyCode::Char('e') => self.open_setup(),
-                KeyCode::Esc => self.back_to_title(),
-                _ => {}
-            },
+            Screen::Summary => {
+                let vim = self.game.vim_mode();
+                match key.code {
+                    KeyCode::Enter if vim => self.start_vim_practice(),
+                    KeyCode::Enter => self.start_practice(),
+                    KeyCode::Tab | KeyCode::Char('e') if vim => self.open_vim_setup(),
+                    KeyCode::Tab | KeyCode::Char('e') => self.open_setup(),
+                    KeyCode::Esc => self.back_to_title(),
+                    _ => {}
+                }
+            }
             Screen::Playing if self.game.paused && self.game.practicing() => match key.code {
                 KeyCode::Esc | KeyCode::Enter => self.game.toggle_pause(),
                 KeyCode::Char('q') => {
@@ -431,6 +460,118 @@ impl App {
         self.game.practice.sort_by_key(|b| b.index());
         let labels: Vec<&str> = self.game.practice.iter().map(|b| b.label()).collect();
         record::save_practice(&labels);
+    }
+
+    /// Escolha do treino vim: níveis numa coluna, linguagens na outra.
+    /// Número marca o nível (0 é o 10), a inicial marca a linguagem.
+    fn vim_setup_key(&mut self, key: KeyEvent) {
+        let n = VIM_LEVELS.len();
+        let on_langs = self.vim_pick >= n;
+        if let KeyCode::Char(c) = key.code {
+            if let Some(d) = c.to_digit(10) {
+                let level = (d as usize + n - 1) % n;
+                self.vim_pick = level;
+                self.toggle_vim_level(level);
+                return;
+            }
+            if let Some(i) = LANGS.iter().position(|l| l.name().starts_with(c)) {
+                self.vim_pick = n + i;
+                self.toggle_vim_lang(LANGS[i]);
+                return;
+            }
+        }
+        match key.code {
+            KeyCode::Esc => self.back_to_title(),
+            KeyCode::Enter => self.start_vim_practice(),
+            KeyCode::Up | KeyCode::Char('k') if self.vim_pick != 0 && self.vim_pick != n => {
+                self.vim_pick -= 1
+            }
+            KeyCode::Down | KeyCode::Char('j')
+                if self.vim_pick != n - 1 && self.vim_pick != n + LANGS.len() - 1 =>
+            {
+                self.vim_pick += 1
+            }
+            KeyCode::Left | KeyCode::Char('h') if on_langs => {
+                self.vim_pick = (self.vim_pick - n).min(n - 1)
+            }
+            KeyCode::Right | KeyCode::Char('l') if !on_langs => {
+                self.vim_pick = n + self.vim_pick.min(LANGS.len() - 1)
+            }
+            KeyCode::Char(' ' | 'x') if on_langs => self.toggle_vim_lang(LANGS[self.vim_pick - n]),
+            KeyCode::Char(' ' | 'x') => self.toggle_vim_level(self.vim_pick),
+            KeyCode::Char('a') => {
+                self.game.vim_levels = (0..n).collect();
+                self.game.vim_langs = LANGS.to_vec();
+                self.save_vim_practice();
+            }
+            KeyCode::Char('n') => {
+                self.game.vim_levels.clear();
+                self.game.vim_langs.clear();
+                self.save_vim_practice();
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_vim_level(&mut self, level: usize) {
+        let v = &mut self.game.vim_levels;
+        match v.iter().position(|&l| l == level) {
+            Some(i) => {
+                v.remove(i);
+            }
+            None => v.push(level),
+        }
+        self.vim_flash = (level, self.time);
+        self.save_vim_practice();
+    }
+
+    fn toggle_vim_lang(&mut self, lang: Lang) {
+        let v = &mut self.game.vim_langs;
+        match v.iter().position(|&l| l == lang) {
+            Some(i) => {
+                v.remove(i);
+            }
+            None => v.push(lang),
+        }
+        let i = LANGS.iter().position(|&l| l == lang).unwrap_or(0);
+        self.vim_flash = (VIM_LEVELS.len() + i, self.time);
+        self.save_vim_practice();
+    }
+
+    fn save_vim_practice(&mut self) {
+        // na ordem da tela, pra ficar igual toda vez
+        self.game.vim_levels.sort_unstable();
+        self.game
+            .vim_langs
+            .sort_by_key(|l| LANGS.iter().position(|x| x == l));
+        let langs: Vec<&str> = self.game.vim_langs.iter().map(|l| l.short()).collect();
+        record::save_vim_practice(&self.game.vim_levels, &langs);
+    }
+
+    fn open_vim_setup(&mut self) {
+        self.game.screen = Screen::VimPracticeSetup;
+        self.game.paused = false;
+        self.menu = 3;
+        self.particles.clear();
+        self.floaters.clear();
+        self.outgoing = None;
+        self.vim_flash = (0, -10.0);
+        self.effects
+            .add_unique_effect("screen", fx::coalesce((500, Interpolation::ExpoOut)));
+    }
+
+    /// Treino vim. Sem nada marcado, pisca o aviso e fica na escolha; sem
+    /// nvim, mostra o motivo lá.
+    fn start_vim_practice(&mut self) {
+        self.reset();
+        match self.game.start_vim_practice() {
+            Ok(cues) if cues.is_empty() => self.empty_flash = self.time,
+            Ok(cues) => self.handle(cues),
+            Err(e) => {
+                self.vim_error = Some(e);
+                self.vim_err_at = self.time;
+            }
+        }
     }
 
     fn open_setup(&mut self) {
@@ -910,7 +1051,7 @@ impl App {
     fn ambient(&mut self, dt: f32) {
         let area = self.size;
         match self.game.screen {
-            Screen::Title | Screen::PracticeSetup => {
+            Screen::Title | Screen::PracticeSetup | Screen::VimPracticeSetup => {
                 self.spawn_timer += dt * 28.0;
                 while self.spawn_timer >= 1.0 {
                     self.spawn_timer -= 1.0;

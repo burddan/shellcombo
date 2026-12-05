@@ -222,18 +222,18 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         CYAN.lerp(MAGENTA, k).color()
     });
     let blink = (t * 1.8).fract() < 0.65;
-    let record = if app.menu == 2 {
+    let record = if app.menu >= 2 {
         app.game.vim_record
     } else {
         app.game.record
     };
-    // as duas opções com a mesma largura, pra ficarem alinhadas no centro
+    // as opções com a mesma largura, pra ficarem alinhadas no centro
     let item = |i: usize, name: &'static str, desc: String| -> Line<'static> {
         let on = app.menu == i;
         Line::from(vec![
             bold(if on && blink { "▶ " } else { "  " }, YELLOW),
-            bold(format!("{name:<8}"), if on { YELLOW } else { TEXT }),
-            span(format!("{desc:<42}"), if on { TEXT } else { DIM }),
+            bold(format!("{name:<12}"), if on { YELLOW } else { TEXT }),
+            span(format!("{desc:<44}"), if on { TEXT } else { DIM }),
         ])
         .centered()
     };
@@ -267,6 +267,11 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
                 vimlevels::vim_run_length()
             ),
         ),
+        item(
+            3,
+            "VIM TREINO",
+            "níveis e linguagens · sem vida nem relógio".into(),
+        ),
         match &app.vim_error {
             Some(e) if t - app.vim_err_at < 5.0 => Line::from(bold(e.clone(), RED)).centered(),
             _ => Line::raw(""),
@@ -285,7 +290,7 @@ pub fn title(frame: &mut Frame, area: Rect, app: &App) {
         x: area.x,
         y: y + bigtext::HEIGHT + 2,
         width: area.width,
-        height: 10,
+        height: 11,
     }
     .intersection(area);
     frame.render_widget(Paragraph::new(lines), rect);
@@ -576,6 +581,7 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             span("  era: ", DIM),
             bold(*target, YELLOW),
         ]),
+        Feedback::Reset => Line::from(bold("↺ do começo", TEXT)),
     };
 
     let mut feedback = feedback;
@@ -754,7 +760,7 @@ fn moves_panel(frame: &mut Frame, l: &PlayLayout, app: &App, current: &Challenge
 }
 
 /// Palavra grande centrada no alto, com gradiente que anda.
-fn big_word(frame: &mut Frame, area: Rect, y: u16, word: &str, t: f32) {
+pub(crate) fn big_word(frame: &mut Frame, area: Rect, y: u16, word: &str, t: f32) {
     let scale = if bigtext::width(word, 2) + 6 <= area.width {
         2
     } else {

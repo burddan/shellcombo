@@ -68,3 +68,45 @@ pub fn load_vim() -> u64 {
 pub fn save_vim(score: u64) {
     write("recorde-vim", &score.to_string());
 }
+
+/// Treino vim: níveis (contando do 1) e linguagens marcados, como
+/// "1 2 3 | py rs c". `None` se nunca escolheu.
+pub fn load_vim_practice() -> Option<(Vec<usize>, Vec<String>)> {
+    parse_vim_practice(&read("treino-vim")?)
+}
+
+pub fn save_vim_practice(levels: &[usize], langs: &[&str]) {
+    write("treino-vim", &format_vim_practice(levels, langs));
+}
+
+fn format_vim_practice(levels: &[usize], langs: &[&str]) -> String {
+    let levels: Vec<String> = levels.iter().map(|l| (l + 1).to_string()).collect();
+    format!("{} | {}", levels.join(" "), langs.join(" "))
+}
+
+fn parse_vim_practice(text: &str) -> Option<(Vec<usize>, Vec<String>)> {
+    let (levels, langs) = text.split_once('|')?;
+    let levels = levels
+        .split_whitespace()
+        .filter_map(|n| n.parse::<usize>().ok()?.checked_sub(1))
+        .collect();
+    let langs = langs.split_whitespace().map(String::from).collect();
+    Some((levels, langs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vim_practice_round_trips() {
+        let text = format_vim_practice(&[0, 4, 9], &["py", "sh"]);
+        assert_eq!(text, "1 5 10 | py sh");
+        assert_eq!(
+            parse_vim_practice(&text),
+            Some((vec![0, 4, 9], vec!["py".into(), "sh".into()]))
+        );
+        assert_eq!(parse_vim_practice(" | "), Some((vec![], vec![])));
+        assert_eq!(parse_vim_practice("lixo"), None);
+    }
+}

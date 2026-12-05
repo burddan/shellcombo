@@ -8,7 +8,7 @@
 use crate::{
     editor::Bind,
     juice::Rng,
-    vimlevels::{self, VimEdit},
+    vimlevels::{self, Lang, VimEdit, VimPick},
 };
 
 /// Um passo da receita de um desafio de edição: um golpe ou um texto digitado.
@@ -1060,16 +1060,28 @@ pub fn practice_run(binds: &[Bind], rng: &mut Rng) -> Vec<Challenge> {
         .collect()
 }
 
+fn vim_challenge(p: VimPick) -> Challenge {
+    Challenge {
+        level: p.level,
+        target: p.edit.target,
+        edit: None,
+        vim: Some(p.edit),
+    }
+}
+
 /// A partida do modo vim, como desafios.
 pub fn vim_run(rng: &mut Rng) -> Vec<Challenge> {
     vimlevels::vim_run(rng)
         .into_iter()
-        .map(|p| Challenge {
-            level: p.level,
-            target: p.edit.target,
-            edit: None,
-            vim: Some(p.edit),
-        })
+        .map(vim_challenge)
+        .collect()
+}
+
+/// Uma volta do treino vim: os níveis e linguagens marcados, embaralhados.
+pub fn vim_practice_run(levels: &[usize], langs: &[Lang], rng: &mut Rng) -> Vec<Challenge> {
+    vimlevels::practice_run(levels, langs, rng)
+        .into_iter()
+        .map(vim_challenge)
         .collect()
 }
 

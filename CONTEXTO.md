@@ -91,6 +91,7 @@ Refeito como jogo de digitação (04/12/2026):
 - [x] modo treino (04/12/2026): ele mandou um print do painel de golpes riscando os que já sabe (Ctrl+A, Ctrl+E, Alt+B, Alt+F, Ctrl+U, Ctrl+W) e pediu "um pratique mode sem penalidade" com BASTANTE comando usando os outros. Treino = só edições com os golpes escolhidos, sem vida, sem relógio (cronômetro), Enter errado volta a linha pro começo pra tentar de novo, Tab pula, fila sem fim, resumo no fim. Vem marcado com os 12 golpes que ele não riscou
 - [x] 119 treinos de golpe (`DRILLS` em `src/levels.rs`) com dificuldade 1 a 3: cada golpe não riscado tem de 10 a 17 desafios. Também caem na partida valendo, conforme o `drill_tiers` de cada nível
 - [x] modo vim (04/12/2026): ele pediu "um modo estilo vim mode, pra manipular texto com as binds do neovim", com código Python, Rust, C, shell e texto. Em vez de imitar o vim, o jogo roda um `nvim --embed --headless --clean` e conversa por msgpack-RPC (`src/nvim.rs`, sem crate): manda cada tecla com `nvim_input`, pergunta o modo com `nvim_get_mode` (rápida, responde mesmo esperando tecla) e só lê linhas, cursor, seleção e linha de comando quando o nvim não está no meio de um comando (`blocking`), senão a chamada fica presa. Os comandos são separados pelo modo: terminam quando o nvim volta pro normal ou entra no insert (`ciw`, `2dw`, `Vjd`, `:s/a/b/`). 121 desafios em 10 níveis, cada receita conferida num nvim de verdade pelo teste. Combo por comando da receita, par = teclas da receita (vim golf), `:q` vira pausa, recorde separado
+- [x] treino vim (05/12/2026): ele pediu "faz um treino sem penalidade pro modo vim tbm". No título, VIM TREINO abre a escolha: níveis numa coluna (número marca, 0 é o 10), linguagens na outra (inicial marca: p r c s t), cada um mostrando quantos desafios traz junto com o que está marcado. Sem vida, sem relógio (cronômetro), fila sem fim embaralhando os níveis marcados, banner só na entrada. Tab no modo normal ou `:pula` pula; `:e!` volta o texto como começou e zera teclas e combo da receita (valendo, `:e!` também volta o texto, mas teclas e relógio continuam, senão virava jeito de ganhar o par de novo). `:q` + `q` dá o resumo com acertos, pulos, recomeços, média, quantos no par e os comandos mais usados. Escolha salva em `treino-vim` ("1 4 | py rs"); treino não mexe no recorde
 
 Do esqueleto ficaram: combo com cor, tremida no erro, partículas em braille, hit-stop
 no crítico, banner de nível, título com brasas e vitória com fogos.
@@ -106,5 +107,6 @@ sistema de partículas próprio (`src/juice.rs`).
 - [ ] som com rodio
 - [ ] modo infinito depois de zerar
 - [ ] mais edições: Ctrl+_ (desfazer), Alt+. (último argumento)
-- [ ] modo vim: treino sem penalidade escolhendo o nível, e desafio com várias soluções
-  mostrando a mais curta depois de acertar
+- [ ] modo vim: desafio com várias soluções, mostrando a mais curta depois de acertar
+- [ ] README de novo quando ele quiser (tirado em 05/12/2026 a pedido dele, quando o
+  repositório ficou público)

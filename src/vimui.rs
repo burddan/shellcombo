@@ -21,7 +21,7 @@ use crate::{
     },
     ui::{self, PlayLayout, bold, centered, panel, panel_inner, span, speed_line, thousands},
     vim::{self, Snap, split_keys},
-    vimlevels::{Lang, VIM_LEVELS, VStep, VimEdit},
+    vimlevels::{LANGS, Lang, VIM_LEVELS, VStep, VimEdit, practice_size},
 };
 
 /// Linhas visíveis do trecho (o maior desafio tem 6).
@@ -449,11 +449,27 @@ fn hud(frame: &mut Frame, l: &PlayLayout, app: &App) {
     let combo = juice::combo_color(g.combo, app.time);
     let digits = if g.combo == 0 { DIM } else { combo };
     let level = &VIM_LEVELS[g.current().level.min(VIM_LEVELS.len() - 1)];
-    let hearts: String = (0..MAX_LIVES)
-        .map(|i| if i < g.lives { "♥ " } else { "♡ " })
-        .collect();
+    let practicing = g.practicing();
+    let hearts: String = if practicing {
+        "∞".into()
+    } else {
+        (0..MAX_LIVES)
+            .map(|i| if i < g.lives { "♥ " } else { "♡ " })
+            .collect()
+    };
     let par = g.current().vim.map(|e| e.par()).unwrap_or(0);
     let keys_c = if g.vim_keys <= par { GREEN } else { ORANGE };
+    // no treino a fila mistura os níveis: mostra de qual é o desafio
+    let level_label = if practicing {
+        "TREINO   "
+    } else {
+        "NÍVEL    "
+    };
+    let level_num = if practicing {
+        String::new()
+    } else {
+        format!("{}/{}  ", g.current().level + 1, VIM_LEVELS.len())
+    };
     if l.hud.height >= 7 {
         frame.render_widget(panel(" vim ", combo.lerp(BORDER, 0.55)), l.hud);
         bigtext::draw(
@@ -472,16 +488,13 @@ fn hud(frame: &mut Frame, l: &PlayLayout, app: &App) {
                 bold(thousands(app.shown_score.round() as u64), TEXT),
             ]),
             Line::from(vec![
-                span("NÍVEL    ", DIM),
-                span(
-                    format!("{}/{}  ", g.current().level + 1, VIM_LEVELS.len()),
-                    TEXT,
-                ),
+                span(level_label, DIM),
+                span(level_num.clone(), TEXT),
                 bold(level.name, CYAN),
             ]),
             Line::from(vec![
                 span("VIDAS    ", DIM),
-                bold(pad(hearts, 9), RED),
+                bold(pad(hearts.clone(), 9), RED),
                 span("MULT ", DIM),
                 bold(format!("x{}", g.multiplier()), digits),
             ]),
@@ -491,12 +504,23 @@ fn hud(frame: &mut Frame, l: &PlayLayout, app: &App) {
                 span("PARES ", DIM),
                 span(g.pars.to_string(), TEXT),
             ]),
-            Line::from(vec![
-                span("RECORDE  ", DIM),
-                span(pad(thousands(g.best().max(g.score)), 9), TEXT),
-                span("VEL  ", DIM),
-                span(g.speed_name(), TEXT),
-            ]),
+            if practicing {
+                Line::from(vec![
+                    span("ACERTOS  ", DIM),
+                    span(pad(g.hits.to_string(), 9), TEXT),
+                    span("PULO ", DIM),
+                    span(format!("{}  ", g.skips), TEXT),
+                    span(":e! ", DIM),
+                    span(g.resets.to_string(), TEXT),
+                ])
+            } else {
+                Line::from(vec![
+                    span("RECORDE  ", DIM),
+                    span(pad(thousands(g.best().max(g.score)), 9), TEXT),
+                    span("VEL  ", DIM),
+                    span(g.speed_name(), TEXT),
+                ])
+            },
         ];
         frame.render_widget(Paragraph::new(stats), l.stats);
     } else {
@@ -508,20 +532,30 @@ fn hud(frame: &mut Frame, l: &PlayLayout, app: &App) {
             ]),
             l.combo,
         );
-        let lines = vec![
-            Line::from(vec![
-                bold(hearts, RED),
-                span(" PONTOS ", DIM),
-                bold(thousands(app.shown_score.round() as u64), TEXT),
+        let tail = if practicing {
+            vec![
+                span("  ACERTOS ", DIM),
+                span(g.hits.to_string(), TEXT),
+                span("  PULO ", DIM),
+                span(g.skips.to_string(), TEXT),
+            ]
+        } else {
+            vec![
                 span("  RECORDE ", DIM),
                 span(thousands(g.best().max(g.score)), TEXT),
-            ]),
+            ]
+        };
+        let mut first = vec![
+            bold(hearts, RED),
+            span(" PONTOS ", DIM),
+            bold(thousands(app.shown_score.round() as u64), TEXT),
+        ];
+        first.extend(tail);
+        let lines = vec![
+            Line::from(first),
             Line::from(vec![
-                span("NÍVEL ", DIM),
-                span(
-                    format!("{}/{} ", g.current().level + 1, VIM_LEVELS.len()),
-                    TEXT,
-                ),
+                span(level_label.trim_end().to_string() + " ", DIM),
+                span(level_num, TEXT),
                 bold(level.name, CYAN),
                 span("  TECLAS ", DIM),
                 bold(format!("{}/{par}", g.vim_keys), keys_c),
@@ -560,10 +594,18 @@ fn feedback(app: &App) -> Line<'static> {
             if let Some(n) = milestone {
                 s.push(bold(format!("  COMBO x{n}!"), MAGENTA));
             }
+            if g.practicing() {
+                s.push(span(format!("  em {:.1}s", g.last_secs), DIM));
+            }
             s
         }
         Feedback::Miss { .. } => vec![bold("✗ tempo esgotado", RED)],
-        _ => vec![span("deixa igual ao alvo", DIM)],
+        Feedback::Skipped { .. } => vec![bold("↷ pulou", TEXT)],
+        Feedback::Reset => vec![bold("↺ do começo", CYAN)],
+        Feedback::None if g.practicing() => {
+            vec![span("treino: Tab pula · :e! recomeça", DIM)]
+        }
+        Feedback::None => vec![span("deixa igual ao alvo", DIM)],
     };
     spans.insert(0, Span::raw(" "));
     spans.push(Span::raw(" "));
@@ -653,12 +695,15 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
 
     // alvo
     let number = (g.index + 1).min(g.run.len());
+    // no treino a fila não tem fim: só conta
+    let count = if g.practicing() {
+        format!("#{number}")
+    } else {
+        format!("{number}/{}", g.run.len())
+    };
     let title = Line::from(vec![
         bold(" ◎ ALVO ", YELLOW),
-        span(
-            format!("{} · {number}/{} ", ed.lang.name(), g.run.len()),
-            DIM,
-        ),
+        span(format!("{} · {count} ", ed.lang.name()), DIM),
     ]);
     let par = Line::from(vec![
         span(" par ", DIM),
@@ -701,6 +746,15 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
     // tempo
     if g.banner > 0.0 || g.paused {
         ui::timer_bar(frame.buffer_mut(), l.timer, 1.0, DIM);
+    } else if g.practicing() {
+        // treino: cronômetro em vez de relógio correndo contra
+        ui::timer_bar(frame.buffer_mut(), l.timer, 1.0, TRACK);
+        let label = Line::from(vec![
+            bold(format!(" ⏱ {:.1}s ", g.elapsed), CYAN),
+            span("sem relógio · Tab pula ", DIM),
+        ])
+        .centered();
+        frame.render_widget(Paragraph::new(label), l.timer);
     } else if !g.timed() {
         ui::timer_bar(frame.buffer_mut(), l.timer, 1.0, TRACK);
         frame.render_widget(
@@ -717,14 +771,13 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         );
     }
 
+    let help = if g.practicing() {
+        ":q pausa · Tab pula · :e! recomeça · o resto vai pro nvim"
+    } else {
+        ":q pausa · :e! recomeça · comando da receita vale combo"
+    };
     frame.render_widget(
-        Paragraph::new(
-            Line::from(span(
-                ":q pausa · o resto vai pro nvim · comando da receita vale combo",
-                DIM,
-            ))
-            .centered(),
-        ),
+        Paragraph::new(Line::from(span(help, DIM)).centered()),
         l.footer,
     );
 
@@ -738,11 +791,32 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
         let inner = block.inner(r);
         frame.render_widget(block, r);
         let level = &VIM_LEVELS[current.level];
-        let mut lines = vec![
-            Line::from(bold(format!("VIM · NÍVEL {}", current.level + 1), MAGENTA)).centered(),
-            Line::from(bold(level.name, CYAN)).centered(),
-            Line::from(span(level.tagline, DIM)).centered(),
-        ];
+        let mut lines = if g.practicing() {
+            vec![
+                Line::from(bold("TREINO VIM", MAGENTA)).centered(),
+                Line::from(bold(
+                    format!(
+                        "{} · {}",
+                        many(g.vim_levels.len(), "nível", "níveis"),
+                        many(
+                            practice_size(&g.vim_levels, &g.vim_langs),
+                            "desafio",
+                            "desafios"
+                        )
+                    ),
+                    CYAN,
+                ))
+                .centered(),
+                Line::from(span("sem vida, sem relógio · Tab pula", DIM)).centered(),
+                Line::from(span(":e! recomeça o desafio", DIM)).centered(),
+            ]
+        } else {
+            vec![
+                Line::from(bold(format!("VIM · NÍVEL {}", current.level + 1), MAGENTA)).centered(),
+                Line::from(bold(level.name, CYAN)).centered(),
+                Line::from(span(level.tagline, DIM)).centered(),
+            ]
+        };
         if g.banner_life {
             lines.push(Line::from(bold("+1 vida ♥", RED)).centered());
         }
@@ -758,17 +832,219 @@ pub fn playing(frame: &mut Frame, l: &PlayLayout, app: &App) {
             .style(Style::new().bg(PANEL.color()));
         let inner = block.inner(r);
         frame.render_widget(block, r);
-        let lines = vec![
-            Line::from(bold("PAUSA", CYAN)).centered(),
-            Line::raw(""),
-            speed_line(app, "").centered(),
-            Line::raw(""),
-            Line::from(span("Enter ou Esc volta", TEXT)).centered(),
-            Line::from(span("q sai pro menu", DIM)).centered(),
-            Line::from(span("Ctrl+C fecha o jogo", DIM)).centered(),
-        ];
+        let lines = if g.practicing() {
+            vec![
+                Line::from(bold("PAUSA", CYAN)).centered(),
+                Line::raw(""),
+                Line::from(span("Enter ou Esc volta", TEXT)).centered(),
+                Line::from(span("q termina o treino", DIM)).centered(),
+                Line::from(span("Ctrl+C fecha o jogo", DIM)).centered(),
+            ]
+        } else {
+            vec![
+                Line::from(bold("PAUSA", CYAN)).centered(),
+                Line::raw(""),
+                speed_line(app, "").centered(),
+                Line::raw(""),
+                Line::from(span("Enter ou Esc volta", TEXT)).centered(),
+                Line::from(span("q sai pro menu", DIM)).centered(),
+                Line::from(span("Ctrl+C fecha o jogo", DIM)).centered(),
+            ]
+        };
         frame.render_widget(Paragraph::new(lines), inner);
     }
+}
+
+/// "1 nível", "3 níveis".
+fn many(n: usize, one: &str, more: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { more })
+}
+
+/// Escolha do treino vim: os níveis numa coluna, as linguagens na outra,
+/// cada um com quantos desafios traz junto com o que já está marcado.
+pub fn practice_setup(frame: &mut Frame, area: Rect, app: &App) {
+    const LEFT: u16 = 47;
+    const RIGHT: u16 = 16;
+    const GAP: u16 = 3;
+    let g = &app.game;
+    let t = app.time;
+    let rows = VIM_LEVELS.len() as u16;
+    let total_h = bigtext::HEIGHT + 1 + rows + 2 + 4;
+    let y = area.y + area.height.saturating_sub(total_h) / 2;
+    ui::big_word(frame, area, y, "TREINO VIM", t);
+
+    let grid = centered(
+        Rect {
+            y: y + bigtext::HEIGHT + 1,
+            height: rows + 2,
+            ..area
+        },
+        LEFT + GAP + RIGHT + 2,
+        rows + 2,
+    );
+    frame.render_widget(panel(" níveis · linguagens ", BORDER), grid);
+    let inner = panel_inner(grid);
+    // o número de cada um conta com o que está marcado do outro lado
+    // (com nada marcado do outro lado, conta tudo)
+    let all_levels: Vec<usize> = (0..VIM_LEVELS.len()).collect();
+    let levels = if g.vim_levels.is_empty() {
+        &all_levels
+    } else {
+        &g.vim_levels
+    };
+    let langs = if g.vim_langs.is_empty() {
+        &LANGS[..]
+    } else {
+        &g.vim_langs[..]
+    };
+    let flash = |i: usize| {
+        if app.vim_flash.0 == i {
+            (1.0 - (t - app.vim_flash.1) / 0.5).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let colors = |on: bool| {
+        if on {
+            (GREEN, TEXT)
+        } else {
+            (TEXT.lerp(DIM, 0.5), DIM)
+        }
+    };
+    let buf = frame.buffer_mut();
+    let mut put = |x: u16, row: u16, w: u16, here: bool, line: Line| {
+        let cell = Rect::new(x, inner.y + row, w, 1).intersection(inner);
+        if here {
+            buf.set_style(cell, Style::new().bg(BORDER.color()));
+        }
+        buf.set_line(cell.x, cell.y, &line, cell.width);
+    };
+    for (i, lv) in VIM_LEVELS.iter().enumerate() {
+        let on = g.vim_levels.contains(&i);
+        let (label_c, desc_c) = colors(on);
+        let label_c = label_c.lerp(WHITE, flash(i));
+        let line = Line::from(vec![
+            bold(if on { "[x] " } else { "[ ] " }, label_c),
+            span(format!("{} ", (i + 1) % 10), DIM),
+            bold(format!("{:<18}", lv.name), label_c),
+            span(format!("{:<20}", lv.keys), desc_c),
+            span(format!("{:>3}", practice_size(&[i], langs)), DIM),
+        ]);
+        put(inner.x, i as u16, LEFT, app.vim_pick == i, line);
+    }
+    let right_x = inner.x + LEFT + GAP;
+    for (j, &lang) in LANGS.iter().enumerate() {
+        let i = VIM_LEVELS.len() + j;
+        let on = g.vim_langs.contains(&lang);
+        let (label_c, _) = colors(on);
+        let label_c = label_c.lerp(WHITE, flash(i));
+        let line = Line::from(vec![
+            bold(if on { "[x] " } else { "[ ] " }, label_c),
+            bold(format!("{:<8}", lang.name()), label_c),
+            span(format!("{:>3}", practice_size(levels, &[lang])), DIM),
+        ]);
+        put(right_x, j as u16, RIGHT, app.vim_pick == i, line);
+    }
+
+    let n = practice_size(&g.vim_levels, &g.vim_langs);
+    let empty_flash = (1.0 - (t - app.empty_flash) / 0.8).clamp(0.0, 1.0);
+    let status = match &app.vim_error {
+        Some(e) if t - app.vim_err_at < 5.0 => Line::from(bold(e.clone(), RED)),
+        _ if n == 0 => Line::from(bold(
+            "marca pelo menos um nível e uma linguagem",
+            YELLOW.lerp(RED, empty_flash),
+        )),
+        _ => Line::from(bold(
+            format!(
+                "{} · {} · {}",
+                many(g.vim_levels.len(), "nível", "níveis"),
+                many(g.vim_langs.len(), "linguagem", "linguagens"),
+                many(n, "desafio", "desafios")
+            ),
+            GREEN,
+        )),
+    };
+    let lines = vec![
+        status.centered(),
+        Line::from(span(
+            "↑↓←→ anda · Espaço marca · número = nível · p r c s t = linguagem",
+            DIM,
+        ))
+        .centered(),
+        Line::from(span("a tudo · n nada · Enter treina · Esc volta", DIM)).centered(),
+    ];
+    let rect = Rect {
+        y: grid.bottom() + 1,
+        height: 3,
+        ..area
+    }
+    .intersection(area);
+    frame.render_widget(Paragraph::new(lines), rect);
+}
+
+/// Fim do treino vim: acertos, pulos, recomeços, quanto levou e os
+/// comandos mais usados.
+pub fn summary(frame: &mut Frame, area: Rect, app: &App) {
+    let g = &app.game;
+    let t = app.time;
+    let y = area.y + (area.height / 2).saturating_sub(7);
+    ui::big_word(frame, area, y, "TREINO VIM", t);
+    let blink = (t * 1.8).fract() < 0.65;
+    let avg = if g.hits > 0 {
+        format!("{:.1}s", g.hit_secs / g.hits as f32)
+    } else {
+        "-".into()
+    };
+    let mut top: Vec<&(String, u32)> = g.cmd_uses.iter().collect();
+    top.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let mut used = vec![span("mais usados  ", DIM)];
+    for (i, (cmd, n)) in top.iter().take(5).enumerate() {
+        if i > 0 {
+            used.push(span(" · ", DIM));
+        }
+        used.push(bold(vim::pretty(cmd), CYAN));
+        used.push(span(format!(" {n}"), TEXT));
+    }
+    if top.is_empty() {
+        used.push(span("nenhum comando", DIM));
+    }
+    let lines = vec![
+        Line::from(vec![
+            span("acertos ", DIM),
+            bold(g.hits.to_string(), GREEN),
+            span("   pulos ", DIM),
+            bold(g.skips.to_string(), TEXT),
+            span("   recomeços ", DIM),
+            bold(g.resets.to_string(), TEXT),
+        ])
+        .centered(),
+        Line::from(vec![
+            span("média ", DIM),
+            bold(avg, TEXT),
+            span(" por desafio   no par ", DIM),
+            bold(format!("{}/{}", g.pars, g.hits), TEXT),
+            span("   combo máximo ", DIM),
+            bold(g.best_combo.to_string(), TEXT),
+        ])
+        .centered(),
+        Line::from(used).centered(),
+        Line::raw(""),
+        Line::from(if blink {
+            bold("[ Enter ] treinar de novo", YELLOW)
+        } else {
+            span("", BG)
+        })
+        .centered(),
+        Line::from(span("Tab muda a escolha · Esc menu", DIM)).centered(),
+    ];
+    let rect = Rect {
+        x: area.x,
+        y: y + bigtext::HEIGHT + 2,
+        width: area.width,
+        height: 6,
+    }
+    .intersection(area);
+    frame.render_widget(Paragraph::new(lines), rect);
 }
 
 #[cfg(test)]

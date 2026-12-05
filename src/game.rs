@@ -6,6 +6,7 @@ use crate::{
     juice::Rng,
     levels::{self, Challenge},
     vim::{Vim, VimKey},
+    vimlevels::{LANGS, Lang, VIM_LEVELS},
 };
 
 pub const MAX_LIVES: u8 = 3;
@@ -51,6 +52,8 @@ pub enum Screen {
     Title,
     /// Escolhendo os golpes do treino.
     PracticeSetup,
+    /// Escolhendo níveis e linguagens do treino vim.
+    VimPracticeSetup,
     Playing,
     GameOver,
     Won,
@@ -66,6 +69,8 @@ pub enum Mode {
     Practice,
     /// Trechos de código num neovim de verdade.
     Vim,
+    /// O vim sem vida nem relógio, só com os níveis e linguagens marcados.
+    VimPractice,
 }
 
 /// Uma tecla que chega na partida.
@@ -100,6 +105,8 @@ pub enum Feedback {
     Skipped {
         target: &'static str,
     },
+    /// Modo vim: `:e!` pôs o texto de volta como começou.
+    Reset,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +232,13 @@ pub struct Game {
     pub pars: u32,
     /// Teclas antes de abrir a linha de comando: o `:q` de pausar não conta.
     cmd_mark: u32,
+    /// Treino vim: níveis (índices em `VIM_LEVELS`) e linguagens marcados.
+    pub vim_levels: Vec<usize>,
+    pub vim_langs: Vec<Lang>,
+    /// Quantas vezes cada comando vim terminou (pro resumo do treino).
+    pub cmd_uses: Vec<(String, u32)>,
+    /// Quantas vezes recomeçou um desafio com `:e!`.
+    pub resets: u32,
     rng: Rng,
 }
 
@@ -290,12 +304,16 @@ impl Game {
             vim_cmds: 0,
             pars: 0,
             cmd_mark: 0,
+            vim_levels: (0..VIM_LEVELS.len()).collect(),
+            vim_langs: LANGS.to_vec(),
+            cmd_uses: Vec::new(),
+            resets: 0,
             rng,
         }
     }
 
     pub fn vim_mode(&self) -> bool {
-        self.mode == Mode::Vim
+        matches!(self.mode, Mode::Vim | Mode::VimPractice)
     }
 
     /// O recorde do modo atual.
@@ -308,7 +326,7 @@ impl Game {
     }
 
     pub fn practicing(&self) -> bool {
-        self.mode == Mode::Practice
+        matches!(self.mode, Mode::Practice | Mode::VimPractice)
     }
 
     pub fn current(&self) -> &Challenge {
@@ -384,16 +402,25 @@ impl Game {
         (self.keys_ok as f32 * 100.0 / total as f32).round() as u32
     }
 
-    pub fn start(&mut self) -> Vec<Cue> {
+    /// Partida nova no modo `mode`. Fica o que passa de uma pra outra:
+    /// velocidade, recordes, escolhas do treino e o nvim já aberto.
+    fn fresh(&mut self, mode: Mode) {
         let rng = Rng::from_seed(self.rng.next_u64());
         *self = Self {
             screen: Screen::Playing,
+            mode,
             speed: self.speed,
             practice: std::mem::take(&mut self.practice),
             vim: self.vim.take(),
             vim_record: self.vim_record,
+            vim_levels: std::mem::take(&mut self.vim_levels),
+            vim_langs: std::mem::take(&mut self.vim_langs),
             ..Self::new(rng, self.record)
         };
+    }
+
+    pub fn start(&mut self) -> Vec<Cue> {
+        self.fresh(Mode::Arcade);
         let mut cues = vec![Cue::Started];
         self.load(&mut cues, None, false);
         cues
@@ -402,16 +429,7 @@ impl Game {
     /// Começa o treino com os golpes de `practice`. Sem nenhuma edição que use
     /// esses golpes, fica na escolha.
     pub fn start_practice(&mut self) -> Vec<Cue> {
-        let rng = Rng::from_seed(self.rng.next_u64());
-        *self = Self {
-            screen: Screen::Playing,
-            mode: Mode::Practice,
-            speed: self.speed,
-            practice: std::mem::take(&mut self.practice),
-            vim: self.vim.take(),
-            vim_record: self.vim_record,
-            ..Self::new(rng, self.record)
-        };
+        self.fresh(Mode::Practice);
         self.run.clear();
         self.top_up();
         if self.run.is_empty() {
@@ -426,24 +444,36 @@ impl Game {
     /// Começa a partida do modo vim. Sobe o nvim na primeira vez (ele fica
     /// rodando pras próximas). Sem nvim, devolve o motivo pra mostrar.
     pub fn start_vim(&mut self) -> Result<Vec<Cue>, String> {
-        let vim = match self.vim.take() {
-            Some(v) => v,
-            None => Vim::spawn().map_err(|e| nvim_error(&e))?,
-        };
-        let rng = Rng::from_seed(self.rng.next_u64());
-        *self = Self {
-            screen: Screen::Playing,
-            mode: Mode::Vim,
-            speed: self.speed,
-            practice: std::mem::take(&mut self.practice),
-            vim: Some(vim),
-            vim_record: self.vim_record,
-            ..Self::new(rng, self.record)
-        };
+        self.open_vim()?;
+        self.fresh(Mode::Vim);
         self.run = levels::vim_run(&mut self.rng);
         let mut cues = vec![Cue::Started];
         self.load(&mut cues, None, false);
         Ok(cues)
+    }
+
+    /// Treino vim com os níveis e linguagens marcados. Sem nenhum desafio
+    /// que bata, fica na escolha (e devolve nada).
+    pub fn start_vim_practice(&mut self) -> Result<Vec<Cue>, String> {
+        if crate::vimlevels::practice_size(&self.vim_levels, &self.vim_langs) == 0 {
+            self.screen = Screen::VimPracticeSetup;
+            return Ok(Vec::new());
+        }
+        self.open_vim()?;
+        self.fresh(Mode::VimPractice);
+        self.run.clear();
+        self.top_up();
+        let mut cues = vec![Cue::Started];
+        self.load(&mut cues, None, false);
+        Ok(cues)
+    }
+
+    /// Sobe o nvim se ainda não está de pé. Sem nvim, devolve o motivo.
+    fn open_vim(&mut self) -> Result<(), String> {
+        if self.vim.is_none() {
+            self.vim = Some(Vim::spawn().map_err(|e| nvim_error(&e))?);
+        }
+        Ok(())
     }
 
     /// Põe o texto do desafio no nvim. Se o nvim caiu, sobe outro.
@@ -468,7 +498,11 @@ impl Game {
     /// Treino não acaba: quando a fila está no fim, embaralha outra volta.
     fn top_up(&mut self) {
         while self.run.len() < self.index + 4 {
-            let mut more = levels::practice_run(&self.practice, &mut self.rng);
+            let mut more = if self.vim_mode() {
+                levels::vim_practice_run(&self.vim_levels, &self.vim_langs, &mut self.rng)
+            } else {
+                levels::practice_run(&self.practice, &mut self.rng)
+            };
             if more.is_empty() {
                 return;
             }
@@ -506,7 +540,12 @@ impl Game {
         self.fixed = false;
         self.elapsed = 0.0;
         self.time_left = self.time_limit();
-        if prev_level != Some(ch.level) {
+        // o treino mistura os níveis: o banner só aparece na entrada
+        let new_level = match prev_level {
+            None => true,
+            Some(p) => p != ch.level && !self.practicing(),
+        };
+        if new_level {
             // passar de nível devolve uma vida
             let life = prev_level.is_some() && self.lives < MAX_LIVES;
             if life {
@@ -600,7 +639,13 @@ impl Game {
     /// acerta sozinho quando o texto fica igual ao alvo no modo normal.
     fn vim_key(&mut self, key: VimKey, cues: &mut Vec<Cue>) {
         let Some(ed) = self.current().vim else { return };
+        let practicing = self.practicing();
         let Some(vim) = self.vim.as_mut() else { return };
+        // no treino, Tab no modo normal pula (no insert é Tab mesmo)
+        if key == VimKey::Tab && practicing && vim.snap.mode == "n" && !vim.snap.blocking {
+            self.skip(cues);
+            return;
+        }
         let before = vim.snap.lines.clone();
         let errors = vim.errors;
         let was_cmd = vim.snap.mode.starts_with('c');
@@ -628,6 +673,10 @@ impl Game {
         let recipe = ed.commands();
         for cmd in out.commands {
             self.vim_cmds += 1;
+            match self.cmd_uses.iter_mut().find(|(c, _)| *c == cmd) {
+                Some((_, n)) => *n += 1,
+                None => self.cmd_uses.push((cmd.clone(), 1)),
+            }
             let credited = recipe.contains(&cmd) && !self.vim_credited.contains(&cmd);
             let mut milestone = false;
             if credited {
@@ -654,6 +703,17 @@ impl Game {
             self.paused = true;
             return;
         }
+        if out.skip {
+            self.vim_keys = self.cmd_mark;
+            if self.practicing() {
+                self.skip(cues);
+            }
+            return;
+        }
+        if out.reset {
+            self.vim_reset(cues);
+            return;
+        }
         if done {
             let (keys, par) = (self.vim_keys, ed.par());
             let clean = keys <= par;
@@ -663,6 +723,21 @@ impl Game {
             let extra = if keys < par { BIRDIE_BONUS } else { 1.0 };
             self.score_hit(cues, clean, extra, Some((keys, par)));
         }
+    }
+
+    /// `:e!`: o texto volta como começou. No treino é uma tentativa nova
+    /// (teclas e combo da receita zeram); valendo, o relógio e as teclas
+    /// continuam contando, senão virava jeito de ganhar o par de novo.
+    fn vim_reset(&mut self, cues: &mut Vec<Cue>) {
+        let Some(ed) = self.current().vim else { return };
+        self.vim_load(ed.start);
+        self.resets += 1;
+        if self.practicing() {
+            self.vim_keys = 0;
+            self.vim_credited.clear();
+        }
+        self.feedback = Feedback::Reset;
+        cues.push(Cue::Shown { after_hit: false });
     }
 
     fn skip(&mut self, cues: &mut Vec<Cue>) {
@@ -1400,6 +1475,102 @@ mod tests {
         g.toggle_pause();
         press_all(&mut g, &vim_keys(&["r".into(), "9".into()]));
         assert_eq!(g.index, 1);
+    }
+
+    fn vim_str(keys: &str) -> Vec<VimKey> {
+        vim_keys(&crate::vim::split_keys(keys))
+    }
+
+    #[test]
+    fn vim_e_bang_in_the_run_keeps_counting() {
+        let r9 = &VIM_LEVELS[0].edits[1];
+        let Some(mut g) = vim_with(&[r9, r9]) else {
+            return;
+        };
+        press_all(&mut g, &vim_str("r8:e!<CR>"));
+        assert_eq!(g.vim.as_ref().unwrap().snap.lines, ["let mut x = 10;"]);
+        assert_eq!(g.feedback, Feedback::Reset);
+        assert_eq!(
+            (g.vim_keys, g.resets),
+            (6, 1),
+            "valendo, as teclas continuam"
+        );
+        press_all(&mut g, &vim_str(":pula<CR>"));
+        assert_eq!((g.index, g.vim_keys), (0, 6), "valendo, :pula não pula");
+        press_all(&mut g, &vim_str("r9"));
+        assert!(matches!(
+            g.feedback,
+            Feedback::Hit {
+                golf: Some((8, 2)),
+                ..
+            }
+        ));
+    }
+
+    /// Treino vim com os níveis e linguagens escolhidos. `None` sem nvim.
+    fn vim_practice(levels: &[usize], langs: &[Lang]) -> Option<Game> {
+        let mut g = Game::new(Rng::from_seed(2), 0);
+        g.vim_levels = levels.to_vec();
+        g.vim_langs = langs.to_vec();
+        if let Err(e) = g.start_vim_practice() {
+            eprintln!("sem nvim, pulando: {e}");
+            return None;
+        }
+        g.banner = 0.0;
+        Some(g)
+    }
+
+    #[test]
+    fn vim_practice_without_anything_stays_in_setup() {
+        let mut g = Game::new(Rng::from_seed(2), 0);
+        g.vim_langs.clear();
+        assert_eq!(g.start_vim_practice(), Ok(vec![]));
+        assert_eq!(g.screen, Screen::VimPracticeSetup);
+        assert!(g.vim.is_none(), "nem sobe o nvim");
+    }
+
+    #[test]
+    fn vim_practice_brings_only_the_choice_and_never_ends() {
+        let Some(mut g) = vim_practice(&[0, 3], &[Lang::Py]) else {
+            return;
+        };
+        assert!(g.practicing() && g.vim_mode() && !g.timed());
+        for _ in 0..30 {
+            let ch = *g.current();
+            let ed = ch.vim.unwrap();
+            assert!([0, 3].contains(&ch.level) && ed.lang == Lang::Py);
+            press_all(&mut g, &vim_keys(&ed.keys()));
+            assert_eq!(g.banner, 0.0, "o treino mistura os níveis sem banner");
+        }
+        assert_eq!((g.hits, g.pars, g.screen), (30, 30, Screen::Playing));
+        assert!(g.tick(10_000.0).is_empty(), "sem relógio");
+        assert_eq!(g.lives, MAX_LIVES);
+        assert!(g.cmd_uses.iter().map(|(_, n)| n).sum::<u32>() >= 30);
+    }
+
+    #[test]
+    fn vim_practice_tab_and_pula_skip_and_e_bang_starts_over() {
+        let Some(mut g) = vim_practice(&[2], &LANGS) else {
+            return;
+        };
+        let cues = g.press(Input::Vim(VimKey::Tab));
+        assert!(cues.iter().any(|c| matches!(c, Cue::Skipped { .. })));
+        assert_eq!((g.index, g.skips), (1, 1), "Tab no normal pula");
+        press_all(&mut g, &vim_str("i"));
+        g.press(Input::Vim(VimKey::Tab));
+        assert_eq!(g.skips, 1, "no insert, Tab é Tab");
+        press_all(&mut g, &vim_str("<Esc>"));
+        let start = crate::vim::parse_marked(g.current().vim.unwrap().start).0;
+        assert_ne!(g.vim.as_ref().unwrap().snap.lines, start);
+        press_all(&mut g, &vim_str(":e!<CR>"));
+        assert_eq!(g.vim.as_ref().unwrap().snap.lines, start);
+        assert_eq!((g.index, g.vim_keys, g.resets), (1, 0, 1), "tentativa nova");
+        press_all(&mut g, &vim_str(":pula<CR>"));
+        assert_eq!((g.index, g.skips), (2, 2));
+        assert_eq!(g.vim.as_ref().unwrap().snap.mode, "n");
+        g.score = 5_000;
+        assert_eq!(g.finish_practice(), vec![Cue::Summary]);
+        assert_eq!(g.vim_record, 0, "treino não mexe no recorde");
     }
 
     #[test]

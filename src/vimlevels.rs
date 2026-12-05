@@ -33,6 +33,21 @@ impl Lang {
         }
     }
 
+    /// Sigla: o que fica salvo da escolha do treino.
+    pub fn short(self) -> &'static str {
+        match self {
+            Lang::Py => "py",
+            Lang::Rs => "rs",
+            Lang::C => "c",
+            Lang::Sh => "sh",
+            Lang::Txt => "txt",
+        }
+    }
+
+    pub fn from_short(s: &str) -> Option<Lang> {
+        LANGS.into_iter().find(|l| l.short() == s)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Lang::Py => "python",
@@ -43,6 +58,8 @@ impl Lang {
         }
     }
 }
+
+pub const LANGS: [Lang; 5] = [Lang::Py, Lang::Rs, Lang::C, Lang::Sh, Lang::Txt];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VStep {
@@ -67,6 +84,8 @@ pub struct VimEdit {
 pub struct VimLevel {
     pub name: &'static str,
     pub tagline: &'static str,
+    /// Os comandos do nível, curtinho (na escolha do treino).
+    pub keys: &'static str,
     pub edits: &'static [VimEdit],
     /// Quantos desafios do nível caem numa partida.
     pub length: usize,
@@ -110,6 +129,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "uma letra",
         tagline: "x apaga, r troca, ~ vira a caixa, xp inverte",
+        keys: "x r ~ xp X",
         length: 5,
         edits: &[
             py("pri‸tn(\"ola\")", "print(\"ola\")", &[K("x"), K("p")]),
@@ -133,6 +153,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "inserir",
         tagline: "i a I A o O: entra no lugar certo e digita",
+        keys: "i a I A o O",
         length: 5,
         edits: &[
             c(
@@ -192,6 +213,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "palavras",
         tagline: "w b e andam, dw cw ciw daw mexem na palavra",
+        keys: "w b e dw cw ciw daw",
         length: 5,
         edits: &[
             py(
@@ -256,6 +278,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "linha inteira",
         tagline: "dd yy p D C cc >> J: a linha é uma peça só",
+        keys: "dd yy p D C cc >> J",
         length: 5,
         edits: &[
             py(
@@ -315,6 +338,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "pula no caractere",
         tagline: "f t F T ; , e o operador junto: dt) cf, ct@",
+        keys: "f t F T ; dt ct",
         length: 5,
         edits: &[
             py(
@@ -382,6 +406,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "objetos de texto",
         tagline: "ci\" di( da{ ci': o operador pega o bloco inteiro",
+        keys: "ci\" di( da{ ci'",
         length: 5,
         edits: &[
             py(
@@ -433,6 +458,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "contagem e ponto",
         tagline: "3dd, 10<C-a>, e o . que repete a última mudança",
+        keys: "3dd . 10<C-a>",
         length: 5,
         edits: &[
             py(
@@ -468,6 +494,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "busca e troca",
         tagline: "/ * n, :s e :%s, cgn com ponto, :g",
+        keys: "/ * :s :%s cgn :g",
         length: 5,
         edits: &[
             py(
@@ -531,6 +558,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "visual e macro",
         tagline: "V v Ctrl+V, gU gu, qq ... q e @q",
+        keys: "V v gU qq @q",
         length: 5,
         edits: &[
             py(
@@ -595,6 +623,7 @@ pub const VIM_LEVELS: &[VimLevel] = &[
     VimLevel {
         name: "mestre",
         tagline: "várias peças juntas: escolhe o caminho mais curto",
+        keys: "tudo junto",
         length: 5,
         edits: &[
             py(
@@ -764,6 +793,29 @@ pub fn vim_run(rng: &mut Rng) -> Vec<VimPick> {
     run
 }
 
+/// Os desafios do treino: os dos níveis (índices em `VIM_LEVELS`) e
+/// linguagens marcados.
+pub fn practice_pool(levels: &[usize], langs: &[Lang]) -> Vec<VimPick> {
+    VIM_LEVELS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| levels.contains(i))
+        .flat_map(|(level, lv)| lv.edits.iter().map(move |edit| VimPick { level, edit }))
+        .filter(|p| langs.contains(&p.edit.lang))
+        .collect()
+}
+
+pub fn practice_size(levels: &[usize], langs: &[Lang]) -> usize {
+    practice_pool(levels, langs).len()
+}
+
+/// Uma volta do treino: tudo que foi marcado, embaralhado.
+pub fn practice_run(levels: &[usize], langs: &[Lang], rng: &mut Rng) -> Vec<VimPick> {
+    let mut pool = practice_pool(levels, langs);
+    shuffle(&mut pool, rng);
+    pool
+}
+
 pub fn vim_run_length() -> usize {
     VIM_LEVELS.iter().map(|l| l.length).sum()
 }
@@ -871,6 +923,25 @@ mod tests {
             starts.sort();
             starts.dedup();
             assert_eq!(starts.len(), run.len(), "repetiu desafio");
+        }
+    }
+
+    #[test]
+    fn practice_brings_only_the_chosen_levels_and_languages() {
+        let all: Vec<usize> = (0..VIM_LEVELS.len()).collect();
+        assert_eq!(practice_size(&all, &LANGS), all_vim_edits().count());
+        assert_eq!(practice_size(&[], &LANGS), 0);
+        assert_eq!(practice_size(&all, &[]), 0);
+        let run = practice_run(&[2, 5], &[Lang::Rs, Lang::Sh], &mut Rng::from_seed(3));
+        assert!(!run.is_empty());
+        assert!(run.iter().all(|p| [2, 5].contains(&p.level)));
+        assert!(
+            run.iter()
+                .all(|p| [Lang::Rs, Lang::Sh].contains(&p.edit.lang))
+        );
+        assert_eq!(run.len(), practice_size(&[2, 5], &[Lang::Rs, Lang::Sh]));
+        for l in LANGS {
+            assert_eq!(Lang::from_short(l.short()), Some(l));
         }
     }
 }
